@@ -33,6 +33,7 @@ import {
   resolveYesterdayIfOutsideWeek,
   sortMealsByActiveDayOrder,
   type WeekDayInfo,
+  ZWEMMEN_OMSCHRIJVING,
 } from '../_shared/today.ts'
 import { callClaude, type ClaudeCallResult, type ClaudeMessage } from '../_shared/anthropic.ts'
 import { supabase } from '../_shared/supabaseClient.ts'
@@ -253,11 +254,12 @@ function buildRenderCheckinTool(excludeStemming: boolean, vraagVoorMorgenBeschik
 
 type DayFact = Pick<WeekDayInfo, 'dayType' | 'naam'>
 
-function dayLabel(info: DayFact): string {
+export function dayLabel(info: DayFact): string {
   if (info.dayType === 'training') return `trainingsdag${info.naam ? ` (${info.naam})` : ''}`
   if (info.dayType === 'rust') return `rustdag${info.naam ? ` (${info.naam})` : ''}`
   if (info.dayType === 'power_hour') return `Power Hour${info.naam ? ` (${info.naam})` : ''}`
   if (info.dayType === 'boksen') return `Boksen${info.naam ? ` (${info.naam})` : ''}`
+  if (info.dayType === 'zwemmen') return `zwemdag${info.naam ? ` (${info.naam})` : ''} — ${ZWEMMEN_OMSCHRIJVING}`
   return 'onbekend'
 }
 
@@ -571,6 +573,7 @@ function buildSystemPrompt(
   // (see that assignment's own comment) — narrowing only this one block's
   // gate, not that other consumer.
   const todayPowerHour = today.dayType === 'power_hour'
+  const zwemdag = today.dayType === 'zwemmen' || yesterday.dayType === 'zwemmen'
   // Background facts about the user's week (office days, work-free days,
   // recurring habits) — same unfiltered coach_memory read coach-chat/
   // prompt.ts does. Framed below as facts to check assumptions against,
@@ -598,7 +601,7 @@ De gebruiker heet Mies; de achtergrondfeiten hieronder noemen hem zo. Op de kaar
 Feiten om op te baseren (gebruik alleen wat hier staat, verzin niets):
 - Gisteren was een ${dayLabel(yesterday)}.
 - Vandaag is een ${dayLabel(today)}.
-${todayPowerHour ? '- Op een Power Hour-dag: geen nuchtere training, een normale eetdag met een snack rond 17:30 en de hoofdmaaltijd na de training.\n' : ''}- Zondag is de vaste beendag, altijd nuchter — de norm, niet de uitzondering.
+${zwemdag ? '- Een zwemdag is gematigde cardio zonder krachtprikkel — noem het nooit een rustdag.\n' : ''}${todayPowerHour ? '- Op een Power Hour-dag: geen nuchtere training, een normale eetdag met een snack rond 17:30 en de hoofdmaaltijd na de training.\n' : ''}- Zondag is de vaste beendag, altijd nuchter — de norm, niet de uitzondering.
 ${(yesterdayTraining || todayTraining) ? '- Spiereiwitsynthese blijft 24-48 uur verhoogd na een zware trainingssessie — de dag ná een trainingsdag mag ook eiwitrijk zijn.\n' : ''}${aandachtspunt ? `- Meegenomen aandachtspunt uit een eerdere dagafsluiting, wat de coach moet onthouden: "${aandachtspunt}" — dit kan over gisteren gaan, maar ook over een eerdere dag; gebruik alleen een dagaanduiding die letterlijk in deze tekst zelf staat, verzin er zelf geen bij.` : '- Geen aandachtspunt beschikbaar.'}
 ${vraagVoorMorgen ? `- Gisteren is deze vraag voor vandaag klaargezet (de dagwoorden zijn al omgezet naar vandaag): "${vraagVoorMorgen}".\n` : ''}- Maaltijden van gisteren (${eiwitTotaalGisteren}g eiwit totaal gelogd, doel ${EIWIT_DOEL_G}g):
 ${gisterenMealsText}

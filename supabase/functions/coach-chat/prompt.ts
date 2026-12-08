@@ -11,6 +11,7 @@ import {
   resolveYesterdayIfOutsideWeek,
   sortMealsByActiveDayOrder,
   type WeekDayInfo,
+  ZWEMMEN_OMSCHRIJVING,
 } from '../_shared/today.ts'
 
 const DEFAULT_EIWIT_DOEL_G = 165
@@ -187,9 +188,10 @@ const DAY_TYPE_LABELS: Record<string, string> = {
   rust: 'Rustdag',
   power_hour: 'Power Hour',
   boksen: 'Boksen',
+  zwemmen: `Zwemmen (${ZWEMMEN_OMSCHRIJVING})`,
 }
 
-function formatWeekPlan(days: WeekDayInfo[]): string {
+export function formatWeekPlan(days: WeekDayInfo[]): string {
   return days
     .map((d) => {
       const typeLabel = d.dayType ? (DAY_TYPE_LABELS[d.dayType] ?? d.dayType) : 'Onbekend'
