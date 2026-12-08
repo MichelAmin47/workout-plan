@@ -130,6 +130,13 @@ function pickDayPlan(weekday: number, overrides: OverrideRow[], schemaDays: Sche
   return { dayType: null, dagNummer: null, spiergroepNaam: null }
 }
 
+// A swim day (week_overrides.dag_van_week 'zwemmen', logged in cardio_log by
+// the workout app) is moderate cardio without a strength stimulus, and never
+// a rest day. One wording, reused by coach-chat's week plan label and the
+// morning card's day label. Duration/distance are deliberately not read here:
+// the coach gets the day type only.
+export const ZWEMMEN_OMSCHRIJVING = 'gematigde cardio (banen zwemmen), geen krachtprikkel — geen rustdag'
+
 export async function resolveTodayWorkout(week: IsoWeek, weekday: number): Promise<string> {
   const schema = await resolveSchemaForWeek(week)
   if (!schema) return 'Er is geen actief trainingsschema gevonden voor deze week.'
@@ -145,6 +152,7 @@ export async function resolveTodayWorkout(week: IsoWeek, weekday: number): Promi
     if (dayType === 'power_hour')
       return 'Vandaag staat Power Hour gepland — een trainer-geleide HIIT-les met kracht- én cardio-elementen.'
     if (dayType === 'boksen') return 'Vandaag staat Boksen gepland — overwegend cardio, hoge intensiteit.'
+    if (dayType === 'zwemmen') return `Vandaag staat Zwemmen gepland — ${ZWEMMEN_OMSCHRIJVING}.`
     return 'Vandaag is geen trainingsdag.'
   }
 
