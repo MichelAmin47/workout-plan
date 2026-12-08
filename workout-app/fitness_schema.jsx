@@ -266,12 +266,22 @@ function summarizeExercise(name, yw, weights, prescribedReps = {}, swaps = {}) {
   return { name, kg, reps, e1rm, e1rmDelta, prevKg, prevReps, delta, prKg, pr1rm, spark };
 }
 
+// "Special activity" day types: no exercises, no completed_days row; the
+// day_scores row (keyed on date) is their completion. One definition, used
+// by buildWeeks, the day strip, the card gate and the summary.
+const SPECIAL_ACTIVITY_TYPES = new Set(["power_hour", "boksen", "zwemmen"]);
+function isSpecialActivityType(type) {
+  return SPECIAL_ACTIVITY_TYPES.has(type);
+}
+
 // Whether the selected day has anything to summarize: a score row, a
 // completed_days row, or an M weights row for one of the day's exercises
-// (by displayed name) in that week. Z never counts.
-function dayHasSummary(day, w, { dayScores, completedDays, weights, swaps }) {
-  if (day.type === "power_hour" || day.type === "boksen") {
-    return Boolean(dayScores[dateForDay(w, day.dag_volgorde)]);
+// (by displayed name) in that week. Z never counts. A swim day also counts
+// with only a cardio_log row (no score yet).
+function dayHasSummary(day, w, { dayScores, completedDays, weights, swaps, swimLogs }) {
+  if (isSpecialActivityType(day.type)) {
+    const datum = dateForDay(w, day.dag_volgorde);
+    return Boolean(dayScores[datum]) || (day.type === "zwemmen" && Boolean(swimLogs?.[datum]));
   }
   if (day.type !== "training") return false;
   if (dayScores[dateForDay(w, day.dag_volgorde)]) return true;
@@ -508,12 +518,79 @@ const KB_EXERCISES = [
 // cleanup (mirrors the v2-v5 ones).
 const SCHEMA_CACHE_KEY = "cached_schema_v7";
 
-// Fallback naam/emoji for a "special activity" day (Power Hour, Boksen) when
-// an override doesn't supply its own — mirrors the isTraining/isRust
-// fallback branches below.
+// Fallback naam/emoji for a "special activity" day (Power Hour, Boksen,
+// Zwemmen) when an override doesn't supply its own — mirrors the
+// isTraining/isRust fallback branches below.
 function specialActivityDefaults(type) {
   if (type === "boksen") return { naam: "Boksen", emoji: "🥊" };
+  if (type === "zwemmen") return { naam: "Zwemmen", emoji: "🏊" };
   return { naam: "Power Hour", emoji: "🕐" };
+}
+
+// ---- Swim log (cardio_log, type 'zwemmen') ----
+// The swim card logs minutes and metres. cardio_log stores duur_min
+// numeric(5,1) NOT NULL, CHECK > 0, and afstand_km numeric(6,3); the app's
+// RLS policy only lets it see and write rows with type = 'zwemmen'. One swim
+// row per date, guarded by the partial unique index
+// cardio_log_zwemmen_datum_uniq (datum) WHERE type = 'zwemmen'.
+const SWIM_COLUMNS = "id, datum, duur_min, afstand_km";
+const SWIM_MAX_MIN = 9999.9;   // numeric(5,1)
+const SWIM_MAX_M = 999999;     // numeric(6,3) km
+
+// Minutes as typed: comma or dot as decimal separator (the Android decimal
+// keyboard shows a comma). Returns null for empty or <= 0, NaN for text
+// that isn't a number, else the value rounded to 0.1 (the column's scale).
+function parseSwimMinutes(raw) {
+  const t = String(raw ?? "").trim().replace(",", ".");
+  if (t === "") return null;
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(t)) return NaN;
+  const n = Math.round(Number(t) * 10) / 10;
+  if (n <= 0) return null;
+  return n > SWIM_MAX_MIN ? NaN : n;
+}
+
+// Metres as typed: whole metres only. null for empty or 0, NaN otherwise.
+function parseSwimMetres(raw) {
+  const t = String(raw ?? "").trim();
+  if (t === "") return null;
+  if (!/^\d+$/.test(t)) return NaN;
+  const n = Number(t);
+  if (n === 0) return null;
+  return n > SWIM_MAX_M ? NaN : n;
+}
+
+// What a draft {min, m} means for the database:
+//   { kind: "save", duur_min, afstand_km } | { kind: "clear" }
+//   | { kind: "needsMinutes" } (metres without minutes: duur_min is NOT NULL)
+//   | { kind: "invalid" }
+function swimAction(draft) {
+  const min = parseSwimMinutes(draft.min);
+  const m = parseSwimMetres(draft.m);
+  if (Number.isNaN(min) || Number.isNaN(m)) return { kind: "invalid" };
+  if (min == null) return m == null ? { kind: "clear" } : { kind: "needsMinutes" };
+  return { kind: "save", duur_min: min, afstand_km: m == null ? null : m / 1000 };
+}
+
+function swimRowMetres(row) {
+  return row?.afstand_km == null ? null : Math.round(Number(row.afstand_km) * 1000);
+}
+
+function formatSwimMinutes(n) {
+  return String(Number(n)).replace(".", ",");
+}
+
+// Input strings for a stored row (empty strings when there is none).
+function swimInputs(row) {
+  if (!row) return { min: "", m: "" };
+  const metres = swimRowMetres(row);
+  return { min: formatSwimMinutes(row.duur_min), m: metres == null ? "" : String(metres) };
+}
+
+// "25 min · 500 m" for the summary sheet; "25 min" without a distance.
+function formatSwimLine(row) {
+  if (!row) return null;
+  const metres = swimRowMetres(row);
+  return `${formatSwimMinutes(row.duur_min)} min${metres == null ? "" : ` · ${metres} m`}`;
 }
 
 const PAGE_SIZE = 1000;
@@ -580,7 +657,7 @@ function buildWeeks(schemas, schemaDays, exercises, weekOverrides = [], schemaWe
         const ov = overrideMap[`${calWeek}__${sd.dag_volgorde}`];
         const effectiveType = ov?.dag_van_week || sd.type || "training";
         const isTraining = effectiveType === "training";
-        const isSpecialActivity = effectiveType === "power_hour" || effectiveType === "boksen";
+        const isSpecialActivity = isSpecialActivityType(effectiveType);
         // For training overrides with a naam, source exercises/colours from the matching schema_day
         const sourceSd = (ov && isTraining && ov.naam)
           ? (schDays.find(d => d.spiergroep_naam === ov.naam && d.type === "training") || sd)
@@ -714,6 +791,18 @@ export default function FitnessSchema() {
   const [dayScores, setDayScores] = useState({});
   const [scorePrompt, setScorePrompt] = useState(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  // Swim log (cardio_log, type 'zwemmen'): stored rows keyed on datum, plus
+  // the strings being edited on the swim card (absent = show the stored
+  // row). Refs mirror both so a debounced/queued write reads current values.
+  const [swimLogs, setSwimLogsState] = useState({});
+  const [swimDrafts, setSwimDrafts] = useState({});
+  const swimLogsRef = useRef({});
+  const swimQueue = useRef({});
+  const setSwimLogs = (updater) => {
+    const next = typeof updater === "function" ? updater(swimLogsRef.current) : updater;
+    swimLogsRef.current = next;
+    setSwimLogsState(next);
+  };
   const [progressieOpen, setProgressieOpen] = useState(false);
   const [progressieExercise, setProgressieExercise] = useState(null);
   const [schema, setSchema] = useState(null);
@@ -747,12 +836,13 @@ export default function FitnessSchema() {
     // Paged fetches resolve to the same { data } shape as a single request,
     // so one failing table still leaves the others' state untouched.
     const paged = (table, order) => fetchAllRows(table, order).then(data => ({ data }), error => ({ data: null, error }));
-    const [wRes, cdRes, ceRes, swRes, dsRes] = await Promise.all([
+    const [wRes, cdRes, ceRes, swRes, dsRes, clRes] = await Promise.all([
       paged("weights", ["jaar", "week", "id"]),
       supabase.from("completed_days").select("*"),
       paged("completed_exercises", ["jaar", "week", "day", "exercise"]),
       supabase.from("exercise_swaps").select("*"),
       supabase.from("day_scores").select("*"),
+      supabase.from("cardio_log").select(SWIM_COLUMNS).eq("type", "zwemmen"),
     ]);
     if (wRes.data) {
       const map = {};
@@ -777,6 +867,14 @@ export default function FitnessSchema() {
       const map = {};
       for (const row of dsRes.data) map[row.datum] = { training: row.score_training, motivatie: row.score_motivatie };
       setDayScores(map);
+    }
+    if (clRes.data) {
+      const map = {};
+      for (const row of clRes.data) map[row.datum] = row;
+      swimLogsRef.current = map;
+      setSwimLogsState(map);
+    } else if (clRes.error) {
+      console.error("[cardio_log fetch error]", clRes.error);
     }
   };
 
@@ -1160,6 +1258,120 @@ export default function FitnessSchema() {
       flushSave(expandedExercise, week.yw);
       setExpandedExercise(null);
     }
+    flushSwim();
+  };
+
+  // ---- Swim log writes (same pattern as the weight panel) ----
+  // Typing updates the draft and (re)starts a 500 ms timer; leaving the
+  // day/week/year (closeAndSave) flushes a pending timer. No pending timer =
+  // no write, so opening and leaving the card without typing never writes.
+  // Writes per date run one after another (swimQueue), so a second edit
+  // waits for the insert's id instead of inserting twice.
+  const swimTimerKey = (datum) => `swim__${datum}`;
+
+  const flashSwimSaved = (datum) => {
+    const indicatorKey = swimTimerKey(datum);
+    setSavedIndicators((prev) => ({ ...prev, [indicatorKey]: true }));
+    setTimeout(() => setSavedIndicators((prev) => {
+      const next = { ...prev }; delete next[indicatorKey]; return next;
+    }), 1500);
+  };
+
+  // The draft has reached the database: show the stored row again, unless
+  // the user has typed something newer in the meantime.
+  const settleSwimDraft = (datum, draft) => {
+    setSwimDrafts((prev) => {
+      if (prev[datum] !== draft) return prev;
+      const next = { ...prev }; delete next[datum]; return next;
+    });
+  };
+
+  const storeSwimRow = (datum, row) => {
+    setSwimLogs((prev) => ({ ...prev, [datum]: row }));
+  };
+
+  const writeSwim = async (datum, draft) => {
+    const action = swimAction(draft);
+    const row = swimLogsRef.current[datum];
+    if (action.kind === "needsMinutes" || action.kind === "invalid") return;
+    if (action.kind === "clear") {
+      if (!row) { settleSwimDraft(datum, draft); return; }
+      const { data, error } = await supabase.from("cardio_log")
+        .delete().eq("id", row.id).eq("type", "zwemmen").select("id");
+      if (error) { console.error("[swim delete error]", error); return; }
+      if (!data?.length) console.error("[swim delete] no row deleted", { datum, id: row.id });
+      setSwimLogs((prev) => { const next = { ...prev }; delete next[datum]; return next; });
+      settleSwimDraft(datum, draft);
+      return;
+    }
+    const values = { duur_min: action.duur_min, afstand_km: action.afstand_km };
+    if (row && Number(row.duur_min) === values.duur_min && swimRowMetres(row) === (values.afstand_km == null ? null : Math.round(values.afstand_km * 1000))) {
+      settleSwimDraft(datum, draft);
+      return;
+    }
+    const update = async (id) => {
+      const { data, error } = await supabase.from("cardio_log")
+        .update(values).eq("id", id).eq("type", "zwemmen").select(SWIM_COLUMNS);
+      if (error) { console.error("[swim update error]", error); return false; }
+      if (!data?.length) { console.error("[swim update] no row updated", { datum, id }); return false; }
+      storeSwimRow(datum, data[0]);
+      return true;
+    };
+    let ok;
+    if (row) {
+      ok = await update(row.id);
+    } else {
+      const { data, error } = await supabase.from("cardio_log")
+        .insert({ datum, type: "zwemmen", ...values }).select(SWIM_COLUMNS).single();
+      if (error?.code === "23505") {
+        // Another device (or an earlier request) already wrote this date:
+        // read that row and update it instead.
+        const { data: existing, error: readError } = await supabase.from("cardio_log")
+          .select(SWIM_COLUMNS).eq("type", "zwemmen").eq("datum", datum).maybeSingle();
+        if (readError || !existing) { console.error("[swim insert conflict]", readError || error); return; }
+        ok = await update(existing.id);
+      } else if (error) {
+        console.error("[swim insert error]", error);
+        return;
+      } else {
+        storeSwimRow(datum, data);
+        ok = true;
+      }
+    }
+    if (ok) { settleSwimDraft(datum, draft); flashSwimSaved(datum); }
+  };
+
+  const commitSwim = (datum, draft) => {
+    if (readOnly) return;
+    const previous = swimQueue.current[datum] || Promise.resolve();
+    swimQueue.current[datum] = previous.then(() => writeSwim(datum, draft)).catch((e) => console.error("[swim write]", e));
+  };
+
+  const handleSwimChange = (datum, field, value) => {
+    if (readOnly) return;
+    const base = swimDrafts[datum] ?? swimInputs(swimLogs[datum]);
+    const draft = { ...base, [field]: value };
+    setSwimDrafts((prev) => ({ ...prev, [datum]: draft }));
+    const timerKey = swimTimerKey(datum);
+    clearTimeout(saveTimers.current[timerKey]);
+    saveTimers.current[timerKey] = setTimeout(() => {
+      delete saveTimers.current[timerKey];
+      commitSwim(datum, draft);
+    }, 500);
+  };
+
+  // Leaving the card: write what is pending now, then drop every draft so a
+  // card shows its stored row again. A draft that can't be written (metres
+  // without minutes, invalid text) is dropped without a write.
+  const flushSwim = () => {
+    for (const [datum, draft] of Object.entries(swimDrafts)) {
+      const timerKey = swimTimerKey(datum);
+      if (!saveTimers.current[timerKey]) continue;
+      clearTimeout(saveTimers.current[timerKey]);
+      delete saveTimers.current[timerKey];
+      commitSwim(datum, draft);
+    }
+    if (Object.keys(swimDrafts).length > 0) setSwimDrafts({});
   };
 
   const saveSwap = (original, newExercise, yw, dayId) => {
@@ -1454,17 +1666,17 @@ export default function FitnessSchema() {
             isCompleted={
               d.type === "training"
                 ? (d.dag_nummer != null && completedDays.has(dKey(week.yw, d.dag_nummer)))
-                : (d.type === "power_hour" || d.type === "boksen") && Boolean(dayScores[dateForDay(week, d.dag_volgorde)])
+                : isSpecialActivityType(d.type) && Boolean(dayScores[dateForDay(week, d.dag_volgorde)])
             }
             onSelect={() => { closeAndSave(); setSummaryOpen(false); setSelectedDay(i); }}
-            onOpenSummary={selectedDay === i && d === day && dayHasSummary(d, week, { dayScores, completedDays, weights, swaps }) ? () => setSummaryOpen(true) : undefined}
+            onOpenSummary={selectedDay === i && d === day && dayHasSummary(d, week, { dayScores, completedDays, weights, swaps, swimLogs }) ? () => setSummaryOpen(true) : undefined}
             onLongPress={readOnly ? undefined : () => {
               const datum = dateForDay(week, d.dag_volgorde);
               if (d.type === "training" && d.dag_nummer != null) {
                 const willComplete = !completedDays.has(dKey(week.yw, d.dag_nummer));
                 toggleDayCompletion(week.yw, d.dag_nummer);
                 if (willComplete) setScorePrompt({ datum, dayLabel: d.naam });
-              } else if (d.type === "power_hour" || d.type === "boksen") {
+              } else if (isSpecialActivityType(d.type)) {
                 setScorePrompt({ datum, dayLabel: d.naam });
               }
             }}
@@ -1487,9 +1699,26 @@ export default function FitnessSchema() {
             : <VrijeDagCard theme={theme} goals={restGoals("vrije_dag")} day={day} />;
         })()}
 
-        {(day.type === "power_hour" || day.type === "boksen") && (() => {
+        {isSpecialActivityType(day.type) && (() => {
           const datum = dateForDay(week, day.dag_volgorde);
           const onOpenPrompt = readOnly ? undefined : () => setScorePrompt({ datum, dayLabel: day.naam });
+          if (day.type === "zwemmen") {
+            const draft = swimDrafts[datum];
+            return (
+              <ZwemmenCard
+                theme={theme}
+                day={day}
+                score={dayScores[datum]}
+                onOpenPrompt={onOpenPrompt}
+                values={draft ?? swimInputs(swimLogs[datum])}
+                hint={draft ? swimAction(draft).kind : null}
+                saved={Boolean(savedIndicators[swimTimerKey(datum)])}
+                readOnly={readOnly}
+                datum={datum}
+                onChange={handleSwimChange}
+              />
+            );
+          }
           return day.type === "power_hour"
             ? <PowerHourCard theme={theme} day={day} score={dayScores[datum]} onOpenPrompt={onOpenPrompt} />
             : <BoksenCard theme={theme} day={day} score={dayScores[datum]} onOpenPrompt={onOpenPrompt} />;
@@ -2270,6 +2499,7 @@ export default function FitnessSchema() {
             score={dayScores[datum]}
             groups={groups}
             finisherBlocks={finisherBlocks}
+            swimLine={day.type === "zwemmen" ? formatSwimLine(swimLogs[datum]) : null}
             onClose={() => setSummaryOpen(false)}
             theme={theme}
             dayColor={theme ? dayColorOnDark(day.kleur) : null}
@@ -2509,6 +2739,7 @@ function SnelIcon({ kind, color, size = 20, strokeWidth = 2.2 }) {
     case "trend": return <svg {...common}><path d="M3 17l6-6 4 4 8-8M15 7h6v6" /></svg>;
     case "barbell": return <svg {...common}><path d="M6 8v8M3 10v4M18 8v8M21 10v4M6 12h12" /></svg>;
     case "stopwatch": return <svg {...common}><circle cx="12" cy="13" r="8" /><path d="M12 13V9M10 2h4" /></svg>;
+    case "waves": return <svg {...common}><path d="M2 8c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0M2 13c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0M2 18c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0" /></svg>;
     case "check": return <svg {...common}><path d="M5 12l5 5L19 7" /></svg>;
     case "chevron": return <svg {...common}><path d="m6 9 6 6 6-6" /></svg>;
     case "arrow": return <svg {...common}><path d="M5 12h14M13 6l6 6-6 6" /></svg>;
@@ -3021,7 +3252,7 @@ function ExCircle({ num, completed, accent, optional, onLongPress, theme, color 
 const STREK_ICONS = { trap: "🪜", sta_op: "🧍", avond: "🌙", vacuum: "💨" };
 const VRIJ_ICONS  = { gezin: "👨‍👩‍👧", optioneel: "✨" };
 
-// Rest-day / Power Hour / Boksen cards in the new look: not designed yet
+// Rest-day / Power Hour / Boksen / Zwemmen cards in the new look: not designed yet
 // (spec "Not designed yet"), same tokens, line icons instead of emoji.
 const SNEL_GOAL_ICONS = { trap: "stairs", sta_op: "stand", avond: "moon", vacuum: "wind", gezin: "people", optioneel: "sparkle" };
 
@@ -3135,13 +3366,13 @@ function VrijeDagCard({ goals, day, theme }) {
 // carried forward unchanged (see rename plan §1, "Card copy" — flagged,
 // not part of this migration's scope).
 // Read-only 5-star row — empty (score undefined/0) or filled up to
-// `value`. Used on PowerHourCard/BoksenCard, the only place a saved score
+// `value`. Used on PowerHourCard/BoksenCard/ZwemmenCard, the only place a saved score
 // is shown outside the entry prompt itself (no dashboard, no chart —
 // point 10 is explicit that this is the only display surface).
 function StarRow({ value = 0, theme, size = 18 }) {
   if (theme) {
     // Score-popup rule: filled accent / empty dim outline. size: 18 on the
-    // Power Hour / Boksen cards, 20 on the summary's rating cards (mockup).
+    // Power Hour / Boksen / Zwemmen cards, 20 on the summary's rating cards (mockup).
     return (
       <div style={{ display: "flex", gap: 3 }}>
         {[1, 2, 3, 4, 5].map((n) => (
@@ -3161,7 +3392,7 @@ function StarRow({ value = 0, theme, size = 18 }) {
   );
 }
 
-// Score entry point shared by PowerHourCard/BoksenCard — a two-row star
+// Score entry point shared by PowerHourCard/BoksenCard/ZwemmenCard — a two-row star
 // summary (empty when no score exists yet, the visible affordance) plus a
 // button that opens the same ScorePromptModal the tile long-press does.
 function ScoreSummary({ score, onOpenPrompt, theme }) {
@@ -3275,8 +3506,89 @@ function BoksenCard({ day, score, onOpenPrompt, theme }) {
   );
 }
 
-// Line icons for the redesigned day strip (spec item 3). power_hour and
-// boksen are not designed yet: stopwatch and lightning bolt.
+// Swim day (dag_van_week 'zwemmen' via week_overrides). Same shell as
+// BoksenCard plus the swim log: minutes and metres, saved without a button
+// the way the weight panel saves (FitnessSchema handleSwimChange). `values`
+// are the strings shown (draft, else the stored row); `hint` is
+// swimAction(draft).kind while a draft exists.
+const SWIM_HINTS = {
+  needsMinutes: "Vul ook de minuten in om op te slaan",
+  invalid: "Alleen getallen, bijvoorbeeld 25 of 22,5",
+};
+
+function ZwemmenCard({ day, datum, score, onOpenPrompt, theme, values, hint, saved, readOnly, onChange }) {
+  const hintText = SWIM_HINTS[hint] || null;
+  const fields = [
+    { key: "min", unit: "min", label: "Duur in minuten", inputMode: "decimal" },
+    { key: "m", unit: "m", label: "Afstand in meters", inputMode: "numeric" },
+  ];
+  if (theme) {
+    return (
+      <div style={snelCardStyle(theme, { padding: "24px 18px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center" })}>
+        <SnelIcon kind="waves" color={theme.accent} size={40} strokeWidth={1.9} />
+        <div style={{ ...snelCardTitle(theme, theme.accent), marginTop: 12, marginBottom: 8 }}>Zwemmen</div>
+        <div style={{ fontSize: 15, color: theme.text2, lineHeight: 1.5, marginBottom: 14 }}>Banen zwemmen</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", maxWidth: 320 }}>
+          {fields.map((f) => (
+            <label key={f.key} style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", height: 44, boxSizing: "border-box", border: `1px solid ${theme.accent}`, borderRadius: 10, background: theme.bg, padding: "0 12px", gap: 6, opacity: readOnly ? 0.6 : 1 }}>
+              <input
+                type="text"
+                inputMode={f.inputMode}
+                autoComplete="off"
+                disabled={readOnly}
+                value={values[f.key]}
+                onChange={(e) => onChange(datum, f.key, e.target.value)}
+                aria-label={f.label}
+                data-swim={f.key}
+                style={{ flex: 1, minWidth: 0, width: "100%", border: "none", background: "transparent", color: theme.text, padding: 0, fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 22, outline: "none", textAlign: "right" }}
+              />
+              <span style={{ fontSize: 14, color: theme.muted, fontFamily: theme.fontBody }}>{f.unit}</span>
+            </label>
+          ))}
+          <span role="status" aria-label={saved ? "Opgeslagen" : undefined} style={{ width: 28, height: 28, flex: "none", display: "flex", alignItems: "center", justifyContent: "center", visibility: saved ? "visible" : "hidden" }}>
+            <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke={theme.success} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5L19 7" /></svg>
+          </span>
+        </div>
+        {hintText && <div data-swim-hint style={{ fontSize: 12, color: theme.muted, marginTop: 8 }}>{hintText}</div>}
+        <ScoreSummary theme={theme} score={score} onOpenPrompt={onOpenPrompt} />
+      </div>
+    );
+  }
+  return (
+    <div style={{ background: "#fff7ed", border: "2px solid #fed7aa", borderRadius: 14, padding: "28px 20px", textAlign: "center", boxShadow: "0 1px 4px #0001", marginBottom: 12 }}>
+      <div style={{ fontSize: 48, marginBottom: 12 }}>{day.emoji}</div>
+      <div style={{ fontWeight: 700, fontSize: 18, color: "#ea580c", marginBottom: 8, fontFamily: "sans-serif" }}>Zwemmen</div>
+      <div style={{ fontSize: 14, color: "#7c2d12", fontFamily: "sans-serif", lineHeight: 1.5, marginBottom: 12 }}>
+        Banen zwemmen
+      </div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+        {fields.map((f) => (
+          <label key={f.key} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "sans-serif", fontSize: 13, color: "#9a3412" }}>
+            <input
+              type="text"
+              inputMode={f.inputMode}
+              autoComplete="off"
+              disabled={readOnly}
+              value={values[f.key]}
+              onChange={(e) => onChange(datum, f.key, e.target.value)}
+              aria-label={f.label}
+              data-swim={f.key}
+              style={{ width: 64, padding: "5px 8px", borderRadius: 6, border: "1px solid #e0c8b8", fontFamily: "sans-serif", fontSize: 13, outline: "none", background: "#fff", textAlign: "right" }}
+            />
+            {f.unit}
+          </label>
+        ))}
+        <span role="status" aria-label={saved ? "Opgeslagen" : undefined} style={{ width: 16, color: "#16a34a", fontWeight: 900, visibility: saved ? "visible" : "hidden" }}>✓</span>
+      </div>
+      {hintText && <div data-swim-hint style={{ fontSize: 12, color: "#9a3412", fontFamily: "sans-serif", marginTop: 8 }}>{hintText}</div>}
+      <ScoreSummary score={score} onOpenPrompt={onOpenPrompt} />
+    </div>
+  );
+}
+
+// Line icons for the redesigned day strip (spec item 3). power_hour,
+// boksen and zwemmen are not designed yet: stopwatch, lightning bolt and
+// three waves.
 function DayTileIcon({ kind, color }) {
   const common = { "aria-hidden": "true", height: 18, viewBox: "0 0 24 24", fill: "none", stroke: color, strokeLinecap: "round", strokeLinejoin: "round" };
   switch (kind) {
@@ -3286,6 +3598,7 @@ function DayTileIcon({ kind, color }) {
     case "strand": return <svg {...common} width="18" strokeWidth="2"><path d="M3 11a9 7 0 0 1 18 0z" /><path d="M12 11l-3 9" /><path d="M3 21h18" /></svg>;
     case "power_hour": return <svg {...common} width="18" strokeWidth="2.2"><circle cx="12" cy="13" r="8" /><path d="M12 13V9M10 2h4" /></svg>;
     case "boksen": return <svg {...common} width="18" strokeWidth="2.2"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" /></svg>;
+    case "zwemmen": return <svg {...common} width="18" strokeWidth="2.2"><path d="M2 8c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0M2 13c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0M2 18c2.5-2 4.5-2 7 0s4.5 2 7 0 4.5-2 6 0" /></svg>;
     default: return null;
   }
 }
@@ -3295,7 +3608,7 @@ function WeekDayTile({ theme, day, isSelected, isToday, isCompleted, onSelect, o
   const longPressed = useRef(false);
   const startPos = useRef({ x: 0, y: 0 });
   const isRust = day.type === "rust";
-  const isSpecialActivity = day.type === "power_hour" || day.type === "boksen";
+  const isSpecialActivity = isSpecialActivityType(day.type);
   const tileColor = day.kleur || (day.dag_nummer ? dayColors[day.dag_nummer].accent : null) || (isSpecialActivity ? "#f97316" : "#94a3b8");
 
   const startPress = (e) => {
@@ -3344,6 +3657,7 @@ function WeekDayTile({ theme, day, isSelected, isToday, isCompleted, onSelect, o
       : day.type === "training" ? "training"
       : day.type === "power_hour" ? "power_hour"
       : day.type === "boksen" ? "boksen"
+      : day.type === "zwemmen" ? "zwemmen"
       : day.naam === "Anti-zit" ? "auto" : "strand";
     const iconColor = icon === "done" ? theme.accent : tint || (isRust ? theme.dim : theme.muted);
     return (
@@ -3577,7 +3891,7 @@ const TRAINING_SCORE_QUESTION = "Hoe ging de training?";
 const ENERGY_SCORE_QUESTION = "Hoe was je energie voor de training?";
 
 // Interactive 1-5 star row for ScorePromptModal — tap a star to set the
-// value. Distinct from the read-only StarRow on PowerHourCard/BoksenCard,
+// value. Distinct from the read-only StarRow on PowerHourCard/BoksenCard/ZwemmenCard,
 // which only ever displays a saved score.
 function StarPicker({ label, value, onChange, descriptions }) {
   return (
@@ -3907,7 +4221,7 @@ function SummaryPill({ bg, color, children }) {
 // BottomSheet; the open/close effect is ScorePromptModal's verbatim
 // (scroll-lock, Escape, history entry for the back gesture) so a future
 // native back-button fix covers this overlay the same way.
-function DaySummarySheet({ day, weekNum, phase, datum, score, groups, finisherBlocks, onClose, theme, dayColor }) {
+function DaySummarySheet({ day, weekNum, phase, datum, score, groups, finisherBlocks, swimLine, onClose, theme, dayColor }) {
   useEffect(() => {
     document.body.style.overflow = "hidden";
     window.history.pushState({ daySummary: true }, "");
@@ -3942,6 +4256,7 @@ function DaySummarySheet({ day, weekNum, phase, datum, score, groups, finisherBl
         score={score}
         groups={groups}
         finisherBlocks={finisherBlocks}
+        swimLine={swimLine}
         isTraining={isTraining}
         rowCount={rows.length}
         prCount={prCount}
@@ -3984,6 +4299,10 @@ function DaySummarySheet({ day, weekNum, phase, datum, score, groups, finisherBl
           <SummaryScoreCard label="Training" value={score?.training} descriptions={TRAINING_SCORE_DESCRIPTIONS} />
           <SummaryScoreCard label="Energie" value={score?.motivatie} descriptions={ENERGY_SCORE_DESCRIPTIONS} />
         </div>
+
+        {swimLine && (
+          <div data-swim-line style={{ marginTop: 12, fontFamily: "sans-serif", fontSize: 15, fontWeight: 700, color: "#1a1a1a" }}>{swimLine}</div>
+        )}
 
         {isTraining && (
           <>
@@ -4079,7 +4398,7 @@ function DaySummarySheet({ day, weekNum, phase, datum, score, groups, finisherBl
 // open/close effect stays in DaySummarySheet. Accent throughout (grey in the
 // archive, as every accent since PR 2); per finisher row mobility teal, KB
 // accent, core the day colour.
-function SnelDaySummary({ theme, dayColor, day, weekNum, phase, datum, score, groups, finisherBlocks, isTraining, rowCount, prCount, onClose }) {
+function SnelDaySummary({ theme, dayColor, day, weekNum, phase, datum, score, groups, finisherBlocks, swimLine, isTraining, rowCount, prCount, onClose }) {
   const groupLabel = { padding: "0 4px", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 14, letterSpacing: 1.5, textTransform: "uppercase", color: theme.muted };
   const box = { background: theme.card, border: `1px solid ${theme.cardBorder}`, borderRadius: 14 };
   const statTile = (n, label, color) => (
@@ -4133,6 +4452,13 @@ function SnelDaySummary({ theme, dayColor, day, weekNum, phase, datum, score, gr
           <SummaryScoreCard theme={theme} label="Training" value={score?.training} descriptions={TRAINING_SCORE_DESCRIPTIONS} />
           <SummaryScoreCard theme={theme} label="Energie" value={score?.motivatie} descriptions={ENERGY_SCORE_DESCRIPTIONS} />
         </div>
+
+        {swimLine && (
+          <div data-swim-line style={{ ...box, padding: "12px 14px", display: "flex", alignItems: "center", gap: 10 }}>
+            <SnelIcon kind="waves" color={theme.accent} size={20} />
+            <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 22, color: theme.text }}>{swimLine}</span>
+          </div>
+        )}
 
         {isTraining && (
           <>
