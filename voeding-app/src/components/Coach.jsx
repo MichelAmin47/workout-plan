@@ -21,8 +21,28 @@ import { fetchProteinProgress } from '../lib/dayProgress.js'
 import { todayDateString, loadStoredThread, saveThread, clearThread } from '../lib/threadStorage.js'
 import { shouldShowCheckin, hasShownCheckinToday, markCheckinShown, fetchMorningCheckin } from '../lib/morningCheckin.js'
 import { syncSteps, fetchTodaySteps } from '../lib/stepSync.js'
+import { getStepSyncDiag } from '../lib/stepSync.js' // TEMPORARY — remove after step-sync verification
 import { heeftOpenFoto } from '../lib/fotoMarker.js'
 import { verkleinFoto } from '../lib/fotoResize.js'
+
+// TEMPORARY — remove after step-sync verification (down to END TEMPORARY).
+// One grey line under the header with the last step sync's outcome.
+const STEP_DIAG_ZICHTBAAR = true
+
+function formatStepDiag(d) {
+  if (!d) return null
+  const tijd = new Date(d.at).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })
+  const dagen = Object.entries(d.dagen)
+  const ok = dagen.filter(([, v]) => v.n !== undefined).length
+  const leeg = dagen.filter(([, v]) => v.leeg).length
+  const fout = dagen.filter(([, v]) => v.fout)
+  const parts = [`stappen-sync ${tijd}`, d.klaar ? 'klaar' : `bezig: ${d.stage}`, `${ok} ok · ${leeg} leeg · ${fout.length} fout`]
+  for (const [datum, v] of fout) parts.push(`${datum.slice(5)}: ${v.fout.slice(0, 120)}`)
+  for (const [datum, v] of dagen) if (v.bronnenFout) parts.push(`${datum.slice(5)} bronnen: ${v.bronnenFout.slice(0, 120)}`)
+  for (const n of d.notities) parts.push(n.slice(0, 120))
+  return parts.join(' · ')
+}
+// END TEMPORARY
 
 const FALLBACK_ERROR_TEXT = 'Sorry, ik kan even niet reageren — probeer het zo nog eens.'
 // Same intent as the block 4b opening variant, phrased for arriving
@@ -153,6 +173,7 @@ export default function Coach() {
   // means "render nothing", never "0". Written only by syncSteps' own
   // independent effects below; never fetched a second way.
   const [todaySteps, setTodaySteps] = useState(null)
+  const [stepDiag, setStepDiag] = useState(null) // TEMPORARY — remove after step-sync verification
   // Bumped by the notification tap listener; consumed by the join-effect
   // below once thread restoration has also finished. Two independent async
   // signals (tap event, thread restore) that can arrive in either order —
@@ -258,6 +279,10 @@ export default function Coach() {
     })
     syncSteps().then((today) => {
       if (!cancelled && today) setTodaySteps(today.stappen)
+      if (!cancelled) setStepDiag(getStepSyncDiag()) // TEMPORARY — remove after step-sync verification
+    })
+    Promise.resolve().then(() => {
+      if (!cancelled) setStepDiag(getStepSyncDiag()) // TEMPORARY — remove after step-sync verification
     })
     return () => {
       cancelled = true
@@ -361,7 +386,9 @@ export default function Coach() {
       })
       syncSteps().then((today) => {
         if (today) setTodaySteps(today.stappen)
+        setStepDiag(getStepSyncDiag()) // TEMPORARY — remove after step-sync verification
       })
+      setStepDiag(getStepSyncDiag()) // TEMPORARY — remove after step-sync verification
       if (!threadDate) return
       const today = todayDateString()
       if (threadDate === today) return
@@ -693,6 +720,8 @@ export default function Coach() {
             </div>
           </div>
         </div>
+        {/* TEMPORARY — remove after step-sync verification */}
+        {STEP_DIAG_ZICHTBAAR && stepDiag && <div className="coach-step-diag">{formatStepDiag(stepDiag)}</div>}
       </div>
 
       <div className="chat-scroll" ref={scrollRef}>

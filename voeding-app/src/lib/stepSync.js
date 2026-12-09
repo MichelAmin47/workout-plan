@@ -82,6 +82,90 @@ function syncDates(todayStr, tableEmpty) {
 // `adb logcat` (Capacitor/Console).
 function logExit(reason, details) {
   console.warn(`[stepSync] ${reason}`, details ?? '')
+  diagNote(reason, details) // TEMPORARY — remove after step-sync verification
+}
+
+// TEMPORARY — remove after step-sync verification (whole block down to the
+// END TEMPORARY marker). The last sync's outcome per stage and per day, kept
+// in memory and in localStorage, shown as a grey line in the Coach header so
+// the failure stage and Health Connect's own error message are visible on the
+// phone without USB.
+const DIAG_KEY = 'step_sync_diag_v1'
+let diag = null
+
+function errText(err) {
+  const code = err?.code ? `${err.code} ` : ''
+  return `${code}${err?.message ?? String(err)}`.slice(0, 200)
+}
+
+function diagSave() {
+  try {
+    localStorage.setItem(DIAG_KEY, JSON.stringify(diag))
+  } catch {
+    // non-fatal
+  }
+}
+
+function diagStart() {
+  diag = { at: new Date().toISOString(), stage: 'start', dagen: {}, notities: [], klaar: false }
+  diagSave()
+}
+
+function diagStage(stage) {
+  if (!diag) return
+  diag.stage = stage
+  diagSave()
+}
+
+function diagDay(datum, value) {
+  if (!diag) return
+  diag.dagen[datum] = { ...diag.dagen[datum], ...value }
+  diagSave()
+}
+
+function diagNote(reason, details) {
+  if (!diag) return
+  let extra = ''
+  if (typeof details === 'string' && details) extra = `: ${details}`
+  else if (details && typeof details === 'object' && 'message' in details) extra = `: ${errText(details)}`
+  diag.notities.push(`${reason}${extra}`.slice(0, 200))
+  diagSave()
+}
+
+function diagEnd() {
+  if (!diag) return
+  diag.klaar = true
+  diagSave()
+}
+
+// A copy, so React sees a new object on every read.
+export function getStepSyncDiag() {
+  let d = diag
+  if (!d) {
+    try {
+      d = JSON.parse(localStorage.getItem(DIAG_KEY) ?? 'null')
+    } catch {
+      d = null
+    }
+  }
+  if (!d) return null
+  return { ...d, dagen: { ...d.dagen }, notities: [...d.notities] }
+}
+// END TEMPORARY
+
+// A Health Connect call that never settles would otherwise stall the whole
+// sync silently; a timeout turns it into an ordinary per-day failure.
+const HEALTH_CALL_TIMEOUT_MS = 20000
+
+function withTimeout(promise, label) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`timeout na ${HEALTH_CALL_TIMEOUT_MS / 1000}s (${label})`)),
+      HEALTH_CALL_TIMEOUT_MS,
+    )
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
 function readsSteps(status) {
@@ -139,13 +223,16 @@ async function ensureAuthorized() {
 // Duration, so a 25h DST fall-back day comes back as two buckets.
 async function readAggregatedStepsForDay(dateStr) {
   const { startDate, endDate } = dayInstantBounds(dateStr)
-  const { samples } = await Health.queryAggregated({
-    dataType: 'steps',
-    startDate,
-    endDate,
-    bucket: 'day',
-    aggregation: 'sum',
-  })
+  const { samples } = await withTimeout(
+    Health.queryAggregated({
+      dataType: 'steps',
+      startDate,
+      endDate,
+      bucket: 'day',
+      aggregation: 'sum',
+    }),
+    'queryAggregated',
+  )
   if (!samples || samples.length === 0) return null
   return Math.round(samples.reduce((sum, s) => sum + (s.value ?? 0), 0))
 }
@@ -159,12 +246,15 @@ async function readAggregatedStepsForDay(dateStr) {
 // aggregate actually used" — the two calls are independent.
 async function harvestSourcesForDay(dateStr) {
   const { startDate, endDate } = dayInstantBounds(dateStr)
-  const { samples } = await Health.readSamples({
-    dataType: 'steps',
-    startDate,
-    endDate,
-    limit: SAMPLES_LIMIT_PER_DAY,
-  })
+  const { samples } = await withTimeout(
+    Health.readSamples({
+      dataType: 'steps',
+      startDate,
+      endDate,
+      limit: SAMPLES_LIMIT_PER_DAY,
+    }),
+    'readSamples',
+  )
   const names = new Set()
   for (const s of samples ?? []) {
     if (s.sourceName) names.add(s.sourceName)
@@ -197,55 +287,133 @@ export async function fetchTodaySteps() {
 // fetchProteinProgress / morningCheckin.js's fetchMorningCheckin: one
 // exported async function, never throws, returns null on any failure, no
 // retry loop (if it fails, the next app open/resume just tries again).
-export async function syncSteps() {
+//
+// In-flight guard: mount and visibilitychange can both fire on one open, and
+// with per-call timeouts a worst-case sync takes minutes — a second call while
+// one runs returns null at once instead of racing it.
+let inFlight = null
+
+export function syncSteps() {
+  if (inFlight) return Promise.resolve(null)
+  inFlight = runSync().finally(() => {
+    inFlight = null
+  })
+  return inFlight
+}
+
+// Rows with stappen whose source harvest failed are written without the
+// `bronnen` key, in their own upsert with defaultToNull: false — an existing
+// row keeps its bronnen, a new row gets the column default '{}'. No source is
+// ever made up.
+async function upsertRows(rows, options) {
+  if (rows.length === 0) return []
+  const { data, error } = await supabase.from('step_log').upsert(rows, { onConflict: 'datum', ...options }).select()
+  if (error) {
+    logExit('upsert error', error)
+    return []
+  }
+  return data ?? []
+}
+
+async function runSync() {
   if (!Capacitor.isNativePlatform()) return null
+  diagStart() // TEMPORARY — remove after step-sync verification
   // Deterministic guard for "old APK running new web code" (the plugin
   // simply isn't registered) — used alongside, not instead of, the
   // try/catch below, which also covers "plugin present but Health Connect
   // itself unavailable" or "permission denied".
   if (!Capacitor.isPluginAvailable('Health')) {
     logExit('Health plugin not available')
+    diagEnd() // TEMPORARY — remove after step-sync verification
     return null
   }
 
   try {
+    diagStage('beschikbaar') // TEMPORARY — remove after step-sync verification
     const available = await Health.isAvailable()
     if (!available?.available) {
       logExit('Health Connect not available', available)
       return null
     }
 
+    diagStage('toestemming') // TEMPORARY — remove after step-sync verification
     const authorized = await ensureAuthorized()
     if (!authorized) return null
 
     // Only "is the table empty?" — the window itself never depends on what
     // is stored. On error this falls back to the 30-day backfill, which is
     // safe: the upsert only ever writes Health Connect's own values.
+    diagStage('tabel') // TEMPORARY — remove after step-sync verification
     const { data: anyRows, error: anyRowsError } = await supabase.from('step_log').select('datum').limit(1)
     if (anyRowsError) logExit('table-empty query error', anyRowsError)
 
     const todayStr = stepDayString()
     const dates = syncDates(todayStr, !anyRows || anyRows.length === 0)
-    const rows = []
+    // Every day is read on its own: one day whose Health Connect call fails
+    // (or times out) is skipped — its stored row stays untouched — and never
+    // stops the other days from syncing. Before 2026-12-09 one failing day
+    // aborted the whole sync, so nothing was written for a week.
+    const withSources = []
+    const withoutSources = []
     for (const d of dates) {
-      const total = await readAggregatedStepsForDay(d)
-      if (total === null) continue
-      const bronnen = await harvestSourcesForDay(d)
-      rows.push({ datum: d, stappen: total, bronnen, bijgewerkt_op: new Date().toISOString() })
+      diagStage(`lezen ${d}`) // TEMPORARY — remove after step-sync verification
+      let total
+      try {
+        total = await readAggregatedStepsForDay(d)
+      } catch (err) {
+        console.warn(`[stepSync] queryAggregated failed for ${d}`, err)
+        diagDay(d, { fout: errText(err) }) // TEMPORARY — remove after step-sync verification
+        continue
+      }
+      if (total === null) {
+        diagDay(d, { leeg: true }) // TEMPORARY — remove after step-sync verification
+        continue
+      }
+      diagDay(d, { n: total }) // TEMPORARY — remove after step-sync verification
+      const bijgewerkt_op = new Date().toISOString()
+      diagStage(`bronnen ${d}`) // TEMPORARY — remove after step-sync verification
+      try {
+        const bronnen = await harvestSourcesForDay(d)
+        withSources.push({ datum: d, stappen: total, bronnen, bijgewerkt_op })
+      } catch (err) {
+        console.warn(`[stepSync] readSamples failed for ${d}`, err)
+        diagDay(d, { bronnenFout: errText(err) }) // TEMPORARY — remove after step-sync verification
+        withoutSources.push({ datum: d, stappen: total, bijgewerkt_op })
+      }
     }
-    if (rows.length === 0) {
+    if (withSources.length === 0 && withoutSources.length === 0) {
       logExit('no step data for any date')
       return null
     }
 
-    const { data, error: upsertError } = await supabase.from('step_log').upsert(rows, { onConflict: 'datum' }).select()
-    if (upsertError) {
-      logExit('upsert error', upsertError)
+    // Rows entered by hand (bronnen = {handmatig}) are never overwritten. If
+    // that can't be checked, nothing is written at all.
+    diagStage('handmatig') // TEMPORARY — remove after step-sync verification
+    const { data: manualRows, error: manualError } = await supabase
+      .from('step_log')
+      .select('datum')
+      .in('datum', [...withSources, ...withoutSources].map((r) => r.datum))
+      .contains('bronnen', ['handmatig'])
+    if (manualError) {
+      logExit('handmatig check error; not writing', manualError)
       return null
     }
-    return data?.find((r) => r.datum === todayStr) ?? null
+    const manual = new Set((manualRows ?? []).map((r) => r.datum))
+    if (manual.size > 0) logExit('skipping handmatig rows', [...manual].join(', '))
+    const keep = (r) => !manual.has(r.datum)
+
+    diagStage('upsert') // TEMPORARY — remove after step-sync verification
+    const written = [
+      ...(await upsertRows(withSources.filter(keep))),
+      ...(await upsertRows(withoutSources.filter(keep), { defaultToNull: false })),
+    ]
+    diagNote(`geschreven: ${written.length}`) // TEMPORARY — remove after step-sync verification
+    return written.find((r) => r.datum === todayStr) ?? null
   } catch (err) {
     console.error('syncSteps failed, will retry on next open/resume', err)
+    diagNote('syncSteps failed', err) // TEMPORARY — remove after step-sync verification
     return null
+  } finally {
+    diagEnd() // TEMPORARY — remove after step-sync verification
   }
 }
