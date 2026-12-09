@@ -72,6 +72,14 @@
 .coach-status-steps {
   color: var(--text-dim);
 }
+/* TEMPORARY — remove after step-sync verification */
+.coach-step-diag {
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-dim);
+  margin: -14px 0 8px;
+  overflow-wrap: anywhere;
+}
 
 /* Nutrition counters — pushed to the far right by margin-left: auto,
    entirely independent of the identity block's own (unconditional, never
