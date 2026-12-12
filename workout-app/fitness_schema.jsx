@@ -1049,7 +1049,10 @@ export default function FitnessSchema() {
   const readOnly = viewYear !== today.isoYear;
   const brandColor = readOnly ? "#64748b" : "#f37121";
   const theme = themeFor(snel, readOnly);
-  const todayDayIdx = today.weekday - 1;
+  // The day tile whose date is today: today's ISO year and ISO week, and
+  // its ISO weekday (dag_volgorde, 1 = Mon, the value dateForDay uses;
+  // overrides keep it). Every other week shows no today dot.
+  const isTodayTile = (w, d) => w.jaar === today.isoYear && w.week === today.isoWeek && d.dag_volgorde === today.weekday;
   const week = schema.weeks[selectedWeek];
   const schemaYears = [...new Set(schema.weeks.map(w => w.jaar))].sort((a, b) => b - a);
   const currentYearHasSchema = schemaYears.includes(today.isoYear);
@@ -1673,7 +1676,7 @@ export default function FitnessSchema() {
             theme={theme}
             day={d}
             isSelected={selectedDay === i}
-            isToday={!readOnly && todayDayIdx === i}
+            isToday={!readOnly && isTodayTile(week, d)}
             isCompleted={
               d.type === "training"
                 ? (d.dag_nummer != null && completedDays.has(dKey(week.yw, d.dag_nummer)))
