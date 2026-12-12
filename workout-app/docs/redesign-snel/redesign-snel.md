@@ -281,8 +281,13 @@ Chosen in the build, to review:
 - **Optional KB exercise** (e.g. KB Renegade Row, block 37–43): the same
   dashed frame / square / tag as an optional losse oefening, in accent (the
   mockup shows exactly this).
-- **1RM series:** cyan dots only, no line (spec: "cyan 1RM dots"); the old
-  look keeps its blue line.
+- **1RM series (changed 2026-12-12):** a cyan `oneRm` line through the 1RM
+  dots, with the same curve (`monotone`), stroke width (2.5) and caps as the
+  weight line. Like the weight line it uses `connectNulls`, so it bridges the
+  same gaps, including a week with a weight but no reps. The dots stay, and
+  the legend swatch is a line. This replaces "cyan 1RM dots" in item 12 (it
+  was "cyan dots only, no line"). The old look keeps its blue line without
+  `connectNulls`.
 - **Archive:** everything that uses accent (kettlebell, progressie, Power
   Hour) follows the archive grey, as the header does since PR 1. Day colours
   and teal stay.

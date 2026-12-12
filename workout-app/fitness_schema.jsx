@@ -486,13 +486,13 @@ function SnelProgressie({ theme, open, onToggle, selEx, exercises, onSelect, cha
               <Tooltip content={<CustomTooltip theme={theme} />} cursor={{ stroke: theme.line2 }} />
               <Line type="monotone" dataKey="M" name="gewicht" stroke={theme.accent} strokeWidth={2.5} dot={{ fill: theme.accent, stroke: theme.card, strokeWidth: 1.5, r: 4 }} activeDot={{ r: 6 }} connectNulls />
               {hasM1RM && (
-                <Line type="monotone" dataKey="M1RM" name="1RM" stroke="none" dot={{ fill: theme.oneRm, stroke: "none", r: 3.5 }} activeDot={{ r: 5, fill: theme.oneRm }} />
+                <Line type="monotone" dataKey="M1RM" name="1RM" stroke={theme.oneRm} strokeWidth={2.5} dot={{ fill: theme.oneRm, stroke: "none", r: 3.5 }} activeDot={{ r: 5, fill: theme.oneRm }} connectNulls />
               )}
             </LineChart>
           </ResponsiveContainer>
           <div style={{ display: "flex", justifyContent: "center", gap: 18, fontSize: 13, color: theme.text2 }}>
             <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: theme.accent }} />gewicht</span>
-            {hasM1RM && <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 7, height: 7, borderRadius: 4, background: theme.oneRm }} />1RM</span>}
+            {hasM1RM && <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: theme.oneRm }} />1RM</span>}
           </div>
         </div>
       )}
