@@ -3,6 +3,11 @@ import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  build: {
+    // Day-banner illustrations stay separate files whatever their size
+    // (src/snel/dayArt.js); everything else keeps Vite's default rule.
+    assetsInlineLimit: (filePath) => (filePath.includes('/dagiconen/illustraties/') ? false : undefined),
+  },
   plugins: [
     react(),
     VitePWA({
