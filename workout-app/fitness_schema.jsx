@@ -8,7 +8,15 @@ import { readRedesignFlag, writeRedesignFlag, themeFor, SNEL, dayColorOnDark, fo
 import PrText from "./src/snel/PrText.jsx";
 import SnelLogPanel from "./src/snel/LogPanel.jsx";
 import SnelScorePopup from "./src/snel/ScorePopup.jsx";
+import SnelDayBanner from "./src/snel/DayBanner.jsx";
+import { dayArtFor } from "./src/snel/dayArt.js";
 import { TRAINING_SCORE_DESCRIPTIONS, ENERGY_SCORE_DESCRIPTIONS } from "./src/scoreDescriptions.js";
+
+// Day banner on a day without art (boksen, rest days, a training day whose
+// name matches no muscle group): "plain" = the same banner without a
+// picture, "none" = no banner. Not designed yet; Michel chooses (see the
+// spec's decisions for the day-icons PR).
+const BANNER_WITHOUT_ART = "plain";
 const BatteryOptimization = registerPlugin("BatteryOptimization");
 const NativeTimer = registerPlugin("NativeTimer");
 
@@ -1066,6 +1074,9 @@ export default function FitnessSchema() {
       }
     : { bg: "#f1f5f9", accent: "#94a3b8", light: "#e2e8f0" };
   const phase = phaseColors[week.phase] || phaseColorFallback;
+  // Day banner (new look only): the selected day's art, or null.
+  const dayArt = theme ? dayArtFor(day) : null;
+  const showDayBanner = Boolean(theme) && (dayArt != null || BANNER_WITHOUT_ART === "plain");
   // Redesign block colours (spec "Day colour", items 5-9): mobility always
   // teal, kettlebell (and schema 1's barbell card) always accent, every
   // other block the selected day's schema_days.kleur lightened for dark.
@@ -1684,8 +1695,24 @@ export default function FitnessSchema() {
         ))}
       </div>
 
+      {/* Day banner (new look only): the selected day's name and phase with
+          its illustration. Display only. The 22px top gap is the space the
+          summary tab hangs into under the selected tile. A day without art
+          gets the banner without a picture (BANNER_WITHOUT_ART). */}
+      {showDayBanner && (
+        <div style={{ padding: "22px 12px 0", maxWidth: 600, margin: "0 auto" }}>
+          <SnelDayBanner
+            theme={theme}
+            day={day}
+            phase={week.phase}
+            color={day.type === "training" ? dayColorOnDark(day.kleur) : theme.accent}
+            art={dayArt}
+          />
+        </div>
+      )}
+
       {/* Content */}
-      <div style={{ padding: theme ? "22px 16px 24px" : "16px", maxWidth: 600, margin: "0 auto" }}>
+      <div style={{ padding: theme ? (showDayBanner ? "16px 16px 24px" : "22px 16px 24px") : "16px", maxWidth: 600, margin: "0 auto" }}>
 
         {day.type === "rust" && (() => {
           // Priority: week-specific row (week_nummer = calWeek) > catch-all (week_nummer = 0)
@@ -3586,13 +3613,14 @@ function ZwemmenCard({ day, datum, score, onOpenPrompt, theme, values, hint, sav
   );
 }
 
-// Line icons for the redesigned day strip (spec item 3). power_hour,
-// boksen and zwemmen are not designed yet: stopwatch, lightning bolt and
-// three waves.
+// Line icons for the redesigned day strip (spec item 3), for days without
+// a silhouette (src/snel/dayArt.js): rest days, boksen (lightning bolt, not
+// designed yet) and a training day whose name matches no muscle group.
+// power_hour and zwemmen (stopwatch, three waves) are only used if their
+// silhouette is ever removed from dayArt.js.
 function DayTileIcon({ kind, color }) {
   const common = { "aria-hidden": "true", height: 18, viewBox: "0 0 24 24", fill: "none", stroke: color, strokeLinecap: "round", strokeLinejoin: "round" };
   switch (kind) {
-    case "done": return <svg {...common} width="18" strokeWidth="3"><path d="M5 12l5 5L19 7" /></svg>;
     case "training": return <svg {...common} width="18" strokeWidth="2.2"><path d="M6 8v8M3 10v4M18 8v8M21 10v4M6 12h12" /></svg>;
     case "auto": return <svg {...common} width="20" strokeWidth="2"><path d="M5 16H3v-4l2-5h11l4 5h1v4h-2" /><path d="M9 16h6" /><circle cx="7" cy="16.5" r="2" /><circle cx="17" cy="16.5" r="2" /><path d="M6 12h13" /></svg>;
     case "strand": return <svg {...common} width="18" strokeWidth="2"><path d="M3 11a9 7 0 0 1 18 0z" /><path d="M12 11l-3 9" /><path d="M3 21h18" /></svg>;
@@ -3653,20 +3681,23 @@ function WeekDayTile({ theme, day, isSelected, isToday, isCompleted, onSelect, o
 
   if (theme) {
     const tint = isSelected ? theme.accent : null;
-    const icon = isCompleted ? "done"
-      : day.type === "training" ? "training"
+    // Silhouette when the day has art (src/snel/dayArt.js), otherwise the
+    // line icon. Done keeps the icon (accent) and adds the check badge.
+    const art = dayArtFor(day);
+    const icon = day.type === "training" ? "training"
       : day.type === "power_hour" ? "power_hour"
       : day.type === "boksen" ? "boksen"
       : day.type === "zwemmen" ? "zwemmen"
       : day.naam === "Anti-zit" ? "auto" : "strand";
-    const iconColor = icon === "done" ? theme.accent : tint || (isRust ? theme.dim : theme.muted);
+    const iconColor = (isCompleted || isSelected) ? theme.accent : (isRust ? theme.dim : theme.muted);
     return (
       <button
         {...tileHandlers}
         aria-pressed={isSelected}
+        aria-label={day.naam || day.dag_label}
         style={{
-          position: "relative", minWidth: 0, minHeight: 96, boxSizing: "border-box",
-          padding: "12px 1px 8px", borderRadius: 12,
+          position: "relative", minWidth: 0, minHeight: 74, boxSizing: "border-box",
+          padding: "11px 1px 7px", borderRadius: 12,
           border: `1px solid ${isSelected ? theme.accent : theme.cardBorder}`,
           background: isSelected ? theme.selectedTile : theme.card,
           display: "flex", flexDirection: "column", alignItems: "center", gap: 6,
@@ -3677,12 +3708,16 @@ function WeekDayTile({ theme, day, isSelected, isToday, isCompleted, onSelect, o
         <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontSize: 15, lineHeight: "18px", textTransform: "uppercase", color: tint || (isRust ? theme.muted : theme.text2) }}>
           {day.dag_label}
         </span>
-        <span style={{ height: 18, display: "flex", alignItems: "center", justifyContent: "center" }}>
-          <DayTileIcon kind={icon} color={iconColor} />
+        <span aria-hidden="true" style={{ height: 30, display: "flex", alignItems: "center", justifyContent: "center", color: iconColor }}>
+          {art
+            ? <span data-tile-silhouette style={{ width: 30, height: 30, background: "currentColor", WebkitMaskImage: `url("${art.silhouette}")`, maskImage: `url("${art.silhouette}")`, WebkitMaskSize: "contain", maskSize: "contain", WebkitMaskRepeat: "no-repeat", maskRepeat: "no-repeat", WebkitMaskPosition: "center", maskPosition: "center" }} />
+            : <DayTileIcon kind={icon} color={iconColor} />}
         </span>
-        <span style={{ fontSize: 10.5, lineHeight: 1.15, textAlign: "center", fontWeight: 600, letterSpacing: -0.1, whiteSpace: "pre-line", color: (isCompleted || isSelected) ? theme.text : theme.muted }}>
-          {(day.naam || "").replace(" & ", "\n")}
-        </span>
+        {isCompleted && (
+          <span aria-hidden="true" data-tile-done style={{ position: "absolute", top: -6, right: -6, width: 18, height: 18, borderRadius: 9, background: theme.accent, boxShadow: `0 0 0 2px ${theme.bg}`, display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1 }}>
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke={theme.onAccent} strokeWidth="4" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5L19 7" /></svg>
+          </span>
+        )}
         {onOpenSummary && (
           <a
             {...summaryTabHandlers}

@@ -108,12 +108,28 @@ squares (`skewX(-8deg)`). Set pills are NOT italic.
    ("Week 46"). Small and calm: Barlow 500 15 px, `muted` on `card`, no
    border, height 36; selected = accent fill, dark bold text.
 3. **Day strip.** Seven dark tiles. Today: small accent dot on top. Selected:
-   accent border and accent day name. Done: accent checkmark. Training day not
-   done: dumbbell icon. Anti-zit: car icon. Vrije dag: beach-umbrella icon
-   (rest icons `dim`). No per-muscle-group colours. Under the selected tile:
-   the summary tab (30 × 18, radius `0 0 9px 9px`, accent fill, dark chevron,
-   44 × 32 hit area) — same visibility rules and behaviour as now.
-4. **Day title:** none (removed in review; the tile already names the day).
+   accent border and accent day name. Under the selected tile: the summary
+   tab (30 × 18, radius `0 0 9px 9px`, accent fill, dark chevron, 44 × 32 hit
+   area) — same visibility rules and behaviour as now. No per-muscle-group
+   colours. Since the day-icons PR (December 2026, assets in
+   `reference/dagiconen/`, mockup `reference/dagiconen/banner-mockup.png`):
+   - **Tile = day abbreviation + icon, no name label.** The full day name
+     (`day.naam`) stays the tile's accessible name (`aria-label`). Height
+     74 px (was 96).
+   - **Icon:** a one-colour silhouette, 30 px, coloured via `currentColor`:
+     `muted` normally, `accent` when selected or done. Mapping (one place,
+     `src/snel/dayArt.js`): training days by muscle group from
+     `schema_days.spiergroep_naam` — Borst & Triceps → borst, Rug & Biceps →
+     rug, Schouders → schouders, Benen & Billen → benen; `power_hour` →
+     power-hour; `zwemmen` → zwemmen.
+   - **Without a silhouette** the tile keeps its line icon: Boksen (lightning
+     bolt; no illustration yet), Anti-zit (car) and Vrije dag (beach
+     umbrella) in `dim`, and any training day whose name matches none of the
+     four muscle groups (dumbbell).
+   - **Done:** the icon stays and turns `accent`, with a check badge at the
+     tile's top right: 18 px `accent` circle, 2 px ring in `bg`, dark check.
+     (Replaces "accent checkmark instead of the icon".)
+4. **Day title:** none in the content; the day banner (below) names the day.
 5. **Mobility.** Teal everywhere (icon, squares, pills, done). Timer pill kept.
 6. **Supersets.** Label "SUPERSET 1" as plain italic text in the day colour (no
    pill, no line). Each superset in a dark inner frame (`row` bg, `#2A313C`
@@ -136,6 +152,44 @@ squares (`skewX(-8deg)`). Set pills are NOT italic.
     dashed line on the current week, x-axis labels every 6th week; legend
     "gewicht" / "1RM". Data and logic unchanged. The word "geschat" is dropped
     from labels.
+
+### Day banner (since the day-icons PR)
+
+Directly under the day strip, above the first block, for the selected day.
+Display only: no tap action, no gesture. It switches with the selected day.
+
+- Box: 150 px high, margin 0 12 px (22 px above it: the space the summary
+  tab hangs into), radius 18, overflow hidden. Background
+  `linear-gradient(120deg, color-mix(in srgb, <day colour> 22%, card), card 70%)`;
+  1 px border `color-mix(in srgb, <day colour> 40%, cardBorder)`. Day colour
+  = the block colour of PR 2: `dayColorOnDark(kleur)` for training days,
+  `accent` for every other day.
+- Left, 16 px from top and left, max width 200 px: top line
+  "<dag_label> · <phase>" (Barlow Condensed 600, 13 px, letter spacing 2,
+  uppercase, day colour; phase from the schedule, as in the header), and
+  under it the day name (Condensed 700 italic 34 px, line height .95,
+  uppercase, `text`, text shadow `0 2px 12px rgba(0,0,0,.6)`), with a line
+  break after "&" ("BORST &" / "TRICEPS") as in the mockup. No other text.
+- Right: the full-colour illustration, absolutely positioned; part of it may
+  fall outside the banner. Placement in a 366 × 150 banner (right / bottom /
+  width / height in px, left-edge fade = mask `linear-gradient(90deg,
+  transparent 0, black <fade>)`):
+
+  | Day | right | bottom | width | height | fade |
+  |---|---|---|---|---|---|
+  | borst | 2 | −8 | 200 | 150 | 28 % |
+  | rug | 4 | −6 | 196 | 150 | 14 % |
+  | schouders | −62 | −12 | 215 | 172 | none (left shoulder fully visible, right shoulder cut off) |
+  | benen | 24 | −110 | 150 | 260 | 28 % (shorts and thighs) |
+  | power-hour | 14 | 0 | 150 | 150 | none |
+  | zwemmen | 14 | 0 | 150 | 150 | none (not in the mockup; placed like power-hour) |
+
+  The illustration never overlaps the title text (checked at 375 and 390 px
+  with the longest names).
+- **Day without illustration** (Boksen, rest days, an unmatched training
+  day): not designed yet. Built: the same banner without a picture; the
+  alternative (no banner on those days) is one constant away
+  (`BANNER_WITHOUT_ART` in `fitness_schema.jsx`). Michel chooses.
 
 ### Inline log panel (unchanged behaviour)
 
@@ -234,6 +288,10 @@ list them in the PR description with screenshots so Michel can review.
    - **5b.** After about a week without issues: remove the old styles and the
      flag (incl. the `"uit"` value, the old loading screen and the flag check
      in `index.html`'s inline script).
+
+Added December 2026 (designed outside the repo, assets in
+`reference/dagiconen/`): **day icons** — silhouettes on the day tiles (no
+name label) and the day banner. In review.
 
 Added 10 Nov 2026, to design first in the canvas, then build (order with
 PR 3/4 to be decided) → both in PR 3:
@@ -390,6 +448,55 @@ page): the summary of a training day with no logged exercises (tiles at 0,
 rating cards, finisher pills), the Power Hour / Boksen summary (header and
 rating cards only, as before), and the archive summary. A rest day has no
 summary.
+
+## Decisions in the day-icons PR (not covered by the spec above)
+
+Built for the new look only; with `ui.redesign = "uit"` the app is
+pixel-identical to main. Asked of Michel:
+
+- **Day without illustration** (Boksen, Anti-zit, Vrije dag, an unmatched
+  training day): the same banner without a picture (built), or no banner on
+  those days (`BANNER_WITHOUT_ART = "none"`). Both are on the PR's
+  screenshot page. Its colour follows the same rule as the banner: day
+  colour for a training day, `accent` otherwise.
+
+Chosen in the build, to review:
+
+- **Schema 1 (2026 weeks 23–30)** uses the same four day names as every
+  later block, so its training days get silhouettes and illustrations too;
+  "keeps the barbell icon" only happens for a name that matches none of the
+  four (none in the data today; tested with a "Full Body" fixture).
+- **Line break after "&"** in the banner title: in Barlow Condensed "Benen &
+  Billen" fits on one line within 200 px and ran into the shorts. Breaking
+  after "&" matches the mockup's two-line titles.
+- **22 px above the banner** (the spec gives margin 0 12 px): the summary
+  tab hangs 18 px under the selected tile and would otherwise sit on the
+  banner. The content below the banner starts 16 px lower instead of 22.
+- **Mockup colours:** the mockup tints Benen purple and Rug green; the
+  banner uses the app's day colours (Benen `#F2636E` red, Rug `#A78BFA`
+  purple), as the brief says.
+- **Assets:** the generator SVGs are optimised with svgo
+  (`scripts/svgo-dagiconen.config.mjs`; illustrations at whole-unit
+  precision, silhouettes at one decimal) into `src/assets/dagiconen/`; the
+  originals in `reference/dagiconen/` stay untouched. Illustrations
+  1 045 KB → 254 KB, silhouettes 135 KB → 19 KB, no visible change
+  (side-by-side on the PR's page). `preserveAspectRatio="none"` (from the
+  generator) is removed: it would stretch a picture in a box with a
+  different aspect ratio (e.g. benen 150 × 260).
+- **Loading:** silhouettes are inlined into the JS bundle as data URLs (no
+  request, no pop-in) and drawn as a CSS mask on a `currentColor` box.
+  Illustrations are separate hashed files, rendered as a lazy, async-decoded
+  `<img>` of the selected day only (`alt=""`; the name is in the text).
+- **Offline:** the illustrations are precached by the service worker (the
+  new look is the default; offline would otherwise show banners without
+  pictures). Precache: 10 entries / 962.86 KiB → 16 entries / 1 234.85 KiB.
+- **Accessible name:** the tile's `aria-label` is the day name only
+  ("Borst & Triceps"); the abbreviation is visible text.
+
+Found in the build, not changed:
+
+- The today dot marks the same weekday in every week (`todayDayIdx`
+  ignores the selected week), as on main.
 
 ## Decisions in PR 5a (not covered by the spec above)
 
