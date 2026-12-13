@@ -107,7 +107,8 @@ squares (`skewX(-8deg)`). Set pills are NOT italic.
    horizontal scroll, current week centred on open. Calendar week labels
    ("Week 46"). Small and calm: Barlow 500 15 px, `muted` on `card`, no
    border, height 36; selected = accent fill, dark bold text.
-3. **Day strip.** Seven dark tiles. Today: small accent dot on top. Selected:
+3. **Day strip.** Seven dark tiles. Today: small accent dot on top, only on
+   the tile whose date is today (no dot in other weeks or in the archive). Selected:
    accent border and accent day name. Under the selected tile: the summary
    tab (30 × 18, radius `0 0 9px 9px`, accent fill, dark chevron, 44 × 32 hit
    area) — same visibility rules and behaviour as now. No per-muscle-group
@@ -492,11 +493,6 @@ Chosen in the build, to review:
   pictures). Precache: 10 entries / 962.86 KiB → 16 entries / 1 234.85 KiB.
 - **Accessible name:** the tile's `aria-label` is the day name only
   ("Borst & Triceps"); the abbreviation is visible text.
-
-Found in the build, not changed:
-
-- The today dot marks the same weekday in every week (`todayDayIdx`
-  ignores the selected week), as on main.
 
 ## Decisions in PR 5a (not covered by the spec above)
 
