@@ -526,3 +526,60 @@ Found in the build, not changed:
 - With `localStorage` completely unreadable the app doesn't start at all, on
   main too (other storage reads aren't guarded), so the "unreadable means new
   look" rule only matters for the inline script.
+
+## Decisions in the timer-card / chart-sheet PR (not covered by the spec above)
+
+Two new-look features (13 Dec 2026), from Michel's brief and mockups "Timer in
+het midden" and "Grafiek geopend". With `"uit"` the app stays identical to main.
+
+Agreed with Michel before the build:
+
+- **Timer card while locked.** After every start/restart (input locked) the
+  timer is a card centred over the shared backdrop instead of the bottom bar.
+  Only the unlock button while running; done while still locked = the card in
+  the done state with restart and stop. Unlock → the bottom bar exactly as in
+  PR 3 (also for its done state). Tapping the backdrop does nothing. The timer
+  logic, the native timer and the handlers are unchanged.
+- **Which exercise(s) the card shows** (`src/snel/timerExercises.js`): an
+  exercise is done when it is checked off OR has a weight logged for the
+  timer's week (M non-empty). Supersets: the first superset in display order
+  with a member not done, all its members. Every other timer: the first
+  exercise in the section not done. All done: only the section name. "Most
+  recently used" was rejected: logging and checking off happen after all
+  rounds of a superset, so recency would point at the previous superset.
+  No new state. Logging a weight does **not** check an exercise off (they are
+  separate; only the long press toggles `completed_exercises`).
+- The rows are picked when the timer starts and again on every restart, for
+  the timer's own week and day (captured like the block colour), so switching
+  day never changes a running timer.
+- **Value:** "Laatste keer" only, the log panel's own text via
+  `formatPrevText(findPrevWeight(…))` ("60kg × 8", no space before kg, as the
+  panel). No previous entry or no weights (core, mobility): name only.
+- **Bottom bar unchanged:** no exercise rows in the bar.
+- **Chart sheet:** a 44 × 44 chart button right of the "Laatste keer" line,
+  only for an exercise with at least one row in `weights`. The sheet shows the
+  Progressie card's own body (`SnelProgressieBody`) with the same data
+  (`progressieData()`, shared with both Progressie looks). It has its own
+  exercise state; the Progressie card's choice is untouched.
+- **Backdrop** (`src/snel/Backdrop.jsx`, both overlays): `rgba(14,17,22,.25)`
+  + `blur(3px)` (also `-webkit-`), 150 ms opacity fade-in.
+- **Android back (10a) not fixed:** the chart sheet gets the same history
+  entry as the summary sheet (existing pattern); the timer card none, as the
+  locked bar.
+- **Phone check:** in Chrome on the phone via the branch preview; the
+  countdown is frozen there (no native timer on the web), which is expected.
+
+Chosen in the build, to review:
+
+- Card number squares: 22 px, radius 7 (the row square's 8 at 26 px, scaled),
+  skewed like the row squares; bell 52 px in the done ring.
+- Card max width 420 px (centred on wide screens); the block name ellipsizes.
+- The chart button is also shown in the archive (the chart is read-only).
+  With weights but no "Laatste keer"/PR text it sits alone on the right.
+- Sheet close: ✕, backdrop, Escape, and a swipe down on the handle (closes
+  past 80 px, otherwise snaps back). Touches inside the sheet don't reach the
+  page's pull-to-refresh.
+- The sheet sits above the timer bar (z 100/101); a running timer keeps
+  running underneath.
+- With a timer started while the flag was off and then switched on, the card
+  has no exercise rows (same rule as the colour: captured at start).

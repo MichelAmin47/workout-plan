@@ -9,6 +9,8 @@ import PrText from "./src/snel/PrText.jsx";
 import SnelLogPanel from "./src/snel/LogPanel.jsx";
 import SnelScorePopup from "./src/snel/ScorePopup.jsx";
 import SnelDayBanner from "./src/snel/DayBanner.jsx";
+import SnelBackdrop from "./src/snel/Backdrop.jsx";
+import { supersetGroups, timerExercises } from "./src/snel/timerExercises.js";
 import { dayArtFor } from "./src/snel/dayArt.js";
 import { TRAINING_SCORE_DESCRIPTIONS, ENERGY_SCORE_DESCRIPTIONS } from "./src/scoreDescriptions.js";
 
@@ -158,6 +160,14 @@ function findPrevWeight(exerciseName, currentYw, weights) {
   const { jaar, week } = splitYw(yw);
   const yearSuffix = jaar !== splitYw(currentYw).jaar ? ` (${jaar})` : "";
   return { M: entry.M, Z: entry.Z, repsM: entry.repsM, repsZ: entry.repsZ, weekNum: yw, label: `Laatste keer — Week ${week}${yearSuffix}` };
+}
+
+// The "Laatste keer" value text, e.g. "60kg × 8" (M only; Z is hidden
+// everywhere). null when there is no M weight. Used by the new-look log
+// panel and the timer card; the old look keeps its inline copies.
+function formatPrevText(prev) {
+  if (!prev || prev.M === "" || prev.M == null) return null;
+  return `${prev.M}kg${prev.repsM !== "" && prev.repsM != null ? ` × ${prev.repsM}` : ''}`;
 }
 
 // All-time highest logged M weight per exact exercise string, over every
@@ -439,8 +449,48 @@ function CustomTooltip({ active, payload, label, theme }) {
 
 // Progressie card in the new look (spec item 12). Pure presentation: the
 // chart data and the stats come in already computed by the caller.
+// Progressie chart data for one exercise (by exact name string), used by
+// the Progressie card (both looks) and the new-look chart sheet opened from
+// the log panel — one computation, no second chart.
+// A week whose entry is a deload row is dropped entirely (no x-tick, no
+// null point), so neither line breaks at a deload week. History crosses
+// years: every schema week of every year, in (jaar, week) order
+// (schema.weeks is sorted by yw). Labels carry the year ("W52 '26",
+// "W1 '27") only when the weeks with data span more than one year.
+function progressieData(selEx, weeks, weights, currentWeek) {
+  const chartWeeks = weeks.filter(w => isReferenceWeight(weights[wKey(selEx, w.yw)]));
+  const loggedYears = new Set(chartWeeks.filter(w => weights[wKey(selEx, w.yw)]).map(w => w.jaar));
+  const chartLabel = (w) => loggedYears.size > 1 ? `W${w.week} '${String(w.jaar).slice(-2)}` : `W${w.week}`;
+  const chartData = chartWeeks.map(w => {
+    const entry = weights[wKey(selEx, w.yw)];
+    const mVal = entry?.M;
+    const mWeight = mVal !== "" && mVal != null ? Number(mVal) : null;
+    const mReps = usableReps(entry?.repsM);
+    return {
+      week: chartLabel(w),
+      M: mWeight,
+      repsM: mReps,
+      M1RM: mWeight != null && mReps != null ? estimatedOneRepMax(mWeight, mReps) : null,
+    };
+  });
+  const mVals = chartData.map(d => d.M).filter(v => v != null);
+  const mMax = mVals.length ? Math.max(...mVals) : null;
+  const mGain = mVals.length >= 2 ? mVals[mVals.length - 1] - mVals[0] : null;
+  // Whether this exercise has ANY usable 1RM point at all — decides
+  // whether the M1RM line (and its legend entry) renders. Without this, a
+  // kettlebell exercise (weight logged, reps never) would still reserve a
+  // legend slot for a line that draws nothing.
+  const hasM1RM = chartData.some(d => d.M1RM != null);
+  // New look only, display-only: the highest estimated 1RM among the
+  // chart's own points (decision PR 2), and the viewed week's label for
+  // the dashed reference line when that week is on the chart.
+  const m1rmMax = hasM1RM ? Math.max(...chartData.map(d => d.M1RM).filter(v => v != null)) : null;
+  const label = chartLabel(currentWeek);
+  const currentLabel = chartData.some(d => d.week === label) ? label : null;
+  return { chartData, mMax, mGain, hasM1RM, m1rmMax, currentLabel };
+}
+
 function SnelProgressie({ theme, open, onToggle, selEx, exercises, onSelect, chartData, mMax, mGain, m1rmMax, hasM1RM, currentLabel }) {
-  const statLabel = { fontFamily: theme.fontHead, fontWeight: 600, fontSize: 13, letterSpacing: 1.5, textTransform: "uppercase", color: theme.muted };
   return (
     <section style={{ background: theme.card, border: `1px solid ${open ? theme.line2 : theme.cardBorder}`, borderRadius: 16, display: "flex", flexDirection: "column", fontFamily: theme.fontBody, color: theme.text }}>
       <button
@@ -470,41 +520,53 @@ function SnelProgressie({ theme, open, onToggle, selEx, exercises, onSelect, cha
             </select>
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill={theme.accent} style={{ position: "absolute", right: 14, top: 15, pointerEvents: "none" }}><path d="M5 8h14l-7 9z" /></svg>
           </div>
-          <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12, padding: "0 4px" }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              <span style={statLabel}>Max gewicht</span>
-              <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-                <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 34, lineHeight: 1, color: theme.accent }}>{mMax != null ? `${mMax} kg` : "—"}</span>
-                {mGain != null && (
-                  <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontSize: 16, color: mGain > 0 ? theme.gain : theme.muted }}>{mGain > 0 ? `+${mGain} kg` : `${mGain} kg`}</span>
-                )}
-              </span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
-              <span style={statLabel}>1RM</span>
-              <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 22, lineHeight: 1, color: theme.oneRm }}>{m1rmMax != null ? `${formatNl(m1rmMax)} kg` : "—"}</span>
-            </div>
-          </div>
-          <ResponsiveContainer width="100%" height={200}>
-            <LineChart data={chartData} margin={{ top: 8, right: 16, left: -18, bottom: 0 }}>
-              <CartesianGrid vertical={false} stroke={theme.line} />
-              <XAxis dataKey="week" interval={5} tick={{ fontSize: 11, fill: theme.muted }} axisLine={false} tickLine={false} />
-              <YAxis tick={{ fontSize: 11, fill: theme.muted }} axisLine={false} tickLine={false} />
-              {currentLabel && <ReferenceLine x={currentLabel} stroke={theme.phaseFuture} strokeDasharray="3 3" />}
-              <Tooltip content={<CustomTooltip theme={theme} />} cursor={{ stroke: theme.line2 }} />
-              <Line type="monotone" dataKey="M" name="gewicht" stroke={theme.accent} strokeWidth={2.5} dot={{ fill: theme.accent, stroke: theme.card, strokeWidth: 1.5, r: 4 }} activeDot={{ r: 6 }} connectNulls />
-              {hasM1RM && (
-                <Line type="monotone" dataKey="M1RM" name="1RM" stroke={theme.oneRm} strokeWidth={2.5} dot={{ fill: theme.oneRm, stroke: "none", r: 3.5 }} activeDot={{ r: 5, fill: theme.oneRm }} connectNulls />
-              )}
-            </LineChart>
-          </ResponsiveContainer>
-          <div style={{ display: "flex", justifyContent: "center", gap: 18, fontSize: 13, color: theme.text2 }}>
-            <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: theme.accent }} />gewicht</span>
-            {hasM1RM && <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: theme.oneRm }} />1RM</span>}
-          </div>
+          <SnelProgressieBody theme={theme} chartData={chartData} mMax={mMax} mGain={mGain} m1rmMax={m1rmMax} hasM1RM={hasM1RM} currentLabel={currentLabel} />
         </div>
       )}
     </section>
+  );
+}
+
+// Stats row (MAX GEWICHT + change, 1RM), chart and legend of the new-look
+// Progressie. Rendered by SnelProgressie (the card) and SnelChartSheet (the
+// sheet opened from the log panel), both with progressieData() output.
+function SnelProgressieBody({ theme, chartData, mMax, mGain, m1rmMax, hasM1RM, currentLabel }) {
+  const statLabel = { fontFamily: theme.fontHead, fontWeight: 600, fontSize: 13, letterSpacing: 1.5, textTransform: "uppercase", color: theme.muted };
+  return (
+    <>
+      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12, padding: "0 4px" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          <span style={statLabel}>Max gewicht</span>
+          <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+            <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 34, lineHeight: 1, color: theme.accent }}>{mMax != null ? `${mMax} kg` : "—"}</span>
+            {mGain != null && (
+              <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontSize: 16, color: mGain > 0 ? theme.gain : theme.muted }}>{mGain > 0 ? `+${mGain} kg` : `${mGain} kg`}</span>
+            )}
+          </span>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+          <span style={statLabel}>1RM</span>
+          <span style={{ fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 22, lineHeight: 1, color: theme.oneRm }}>{m1rmMax != null ? `${formatNl(m1rmMax)} kg` : "—"}</span>
+        </div>
+      </div>
+      <ResponsiveContainer width="100%" height={200}>
+        <LineChart data={chartData} margin={{ top: 8, right: 16, left: -18, bottom: 0 }}>
+          <CartesianGrid vertical={false} stroke={theme.line} />
+          <XAxis dataKey="week" interval={5} tick={{ fontSize: 11, fill: theme.muted }} axisLine={false} tickLine={false} />
+          <YAxis tick={{ fontSize: 11, fill: theme.muted }} axisLine={false} tickLine={false} />
+          {currentLabel && <ReferenceLine x={currentLabel} stroke={theme.phaseFuture} strokeDasharray="3 3" />}
+          <Tooltip content={<CustomTooltip theme={theme} />} cursor={{ stroke: theme.line2 }} />
+          <Line type="monotone" dataKey="M" name="gewicht" stroke={theme.accent} strokeWidth={2.5} dot={{ fill: theme.accent, stroke: theme.card, strokeWidth: 1.5, r: 4 }} activeDot={{ r: 6 }} connectNulls />
+          {hasM1RM && (
+            <Line type="monotone" dataKey="M1RM" name="1RM" stroke={theme.oneRm} strokeWidth={2.5} dot={{ fill: theme.oneRm, stroke: "none", r: 3.5 }} activeDot={{ r: 5, fill: theme.oneRm }} connectNulls />
+          )}
+        </LineChart>
+      </ResponsiveContainer>
+      <div style={{ display: "flex", justifyContent: "center", gap: 18, fontSize: 13, color: theme.text2 }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: theme.accent }} />gewicht</span>
+        {hasM1RM && <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: theme.oneRm }} />1RM</span>}
+      </div>
+    </>
   );
 }
 
@@ -813,6 +875,10 @@ export default function FitnessSchema() {
   };
   const [progressieOpen, setProgressieOpen] = useState(false);
   const [progressieExercise, setProgressieExercise] = useState(null);
+  // New look: the exercise (name string) whose progression sheet is open,
+  // opened from the log panel's chart button. Separate from the Progressie
+  // card's own choice (progressieExercise).
+  const [chartSheetEx, setChartSheetEx] = useState(null);
   const [schema, setSchema] = useState(null);
   const [schemaLoading, setSchemaLoading] = useState(true);
   const [schemaOffline, setSchemaOffline] = useState(false);
@@ -1106,6 +1172,13 @@ export default function FitnessSchema() {
   // is after the schemaLoading early return, so a hook here would run
   // conditionally.
   const personalRecords = buildPersonalRecords(weights);
+  // New look: exercise names with at least one row in `weights` (M or Z,
+  // any week/year) — only those get the log panel's chart button.
+  const namesWithWeights = new Set();
+  for (const [k, e] of Object.entries(weights)) {
+    if ((e?.M !== "" && e?.M != null) || (e?.Z !== "" && e?.Z != null)) namesWithWeights.add(k.slice(0, k.lastIndexOf("__")));
+  }
+  const openChartFor = (name) => (theme && namesWithWeights.has(name) ? () => setChartSheetEx(name) : undefined);
   const prescribedReps = {};
   for (const w of schema.weeks) {
     for (const d of w.days) {
@@ -1437,6 +1510,26 @@ export default function FitnessSchema() {
     }
   };
 
+  // New look: the exercise row(s) the timer card shows, for the week and day
+  // the timer was started on (captured in activeSection, so switching day
+  // never changes a running timer). Rule in src/snel/timerExercises.js:
+  // done = checked off OR a weight logged that week.
+  const timerRowsFor = (key, yw, dayIdx) => {
+    const w = schema.weeks.find(x => x.yw === yw);
+    const d = w?.days[dayIdx];
+    if (!d) return [];
+    const swappable = key === "kettlebell" || key === "core";
+    return timerExercises(key, d, {
+      superset: usesSupersetLayout(w),
+      displayName: swappable ? (ex) => swaps[sKey(ex.name, yw, d.dag_nummer)] || ex.name : undefined,
+      isDone: (name) => {
+        const m = weights[wKey(name, yw)]?.M;
+        return completedExercises.has(eKey(name, yw, d.dag_nummer)) || (m !== "" && m != null);
+      },
+      valueOf: (name) => formatPrevText(findPrevWeight(name, yw, weights)),
+    });
+  };
+
   const handleTimerClick = (key, label, icon, seconds, accent) => {
     if (activeTimer === key) {
       setActiveTimer(null);
@@ -1452,7 +1545,11 @@ export default function FitnessSchema() {
       // `snel`: the redesign timer bar's block colour + icon, captured at
       // start so switching day doesn't recolour a running timer. null with
       // the flag off (unused there); SnelTimerBar falls back to the accent.
-      const section = { key, label, icon, seconds, accent, snel: snelTimerLook(key) };
+      // `card`: the week + day the timer belongs to and the timer card's
+      // exercise rows (new look only; null with the flag off).
+      const dayIdx = week.days.indexOf(day);
+      const card = theme ? { yw: week.yw, dayIdx, rows: timerRowsFor(key, week.yw, dayIdx) } : null;
+      const section = { key, label, icon, seconds, accent, snel: snelTimerLook(key), card };
       setActiveTimer(key);
       setActiveSection(section);
       setTimerLocked(true);
@@ -1796,12 +1893,7 @@ export default function FitnessSchema() {
 
         {/* Barbell */}
         {usesSupersetLayout(week) ? (() => {
-          const superset1 = [
-            { ...day.barbell, categorie: "barbell" },
-            ...day.spiergroep.filter(ex => ex.note === "Superset 1"),
-          ];
-          const superset2 = day.spiergroep.filter(ex => ex.note === "Superset 2");
-          const los = day.spiergroep.filter(ex => !ex.note || (ex.note !== "Superset 1" && ex.note !== "Superset 2"));
+          const { superset1, superset2, los } = supersetGroups(day);
           const ssProps = {
             expandedExercise,
             onToggle: handleExerciseClick,
@@ -1818,6 +1910,7 @@ export default function FitnessSchema() {
             readOnly,
             lightColor: colors.light,
             theme,
+            openChartFor,
           };
           return (
             <>
@@ -1859,6 +1952,7 @@ export default function FitnessSchema() {
                       prevRepsZ={prevW.repsZ}
                       prevWeekLabel={prevResult?.label}
                       pr={personalRecords[ex.name]}
+                      onOpenChart={openChartFor(ex.name)}
                       savedM={!!savedIndicators[`${ex.name}__${week.yw}__M`]}
                       savedZ={!!savedIndicators[`${ex.name}__${week.yw}__Z`]}
                       completed={completedExercises.has(eKey(ex.name, week.yw, day.dag_nummer))}
@@ -1938,9 +2032,11 @@ export default function FitnessSchema() {
                     readOnly={readOnly}
                     hasPrev={hasPrev}
                     prevLabel={prevResult?.label}
-                    prevText={prevW.M !== "" && prevW.M != null ? `${prevW.M}kg${prevW.repsM !== "" && prevW.repsM != null ? ` × ${prevW.repsM}` : ''}` : "—"}
+                    prevText={formatPrevText(prevW) ?? "—"}
                     pr={personalRecords[day.barbell.name]}
                     currentWeight={w.M}
+                    onOpenChart={openChartFor(day.barbell.name)}
+                    chartLabel={day.barbell.name}
                   />
                 )}
                 {expandedExercise === day.barbell.name && !theme && (
@@ -2043,6 +2139,7 @@ export default function FitnessSchema() {
                 prevRepsZ={prevW.repsZ}
                 prevWeekLabel={prevResult?.label}
                 pr={personalRecords[ex.name]}
+                onOpenChart={openChartFor(ex.name)}
                 savedM={!!savedIndicators[`${ex.name}__${week.yw}__M`]}
                 savedZ={!!savedIndicators[`${ex.name}__${week.yw}__Z`]}
                 completed={completedExercises.has(eKey(ex.name, week.yw, day.dag_nummer))}
@@ -2159,6 +2256,7 @@ export default function FitnessSchema() {
                         prevRepsZ={prevW.repsZ}
                         prevWeekLabel={prevResult?.label}
                         pr={personalRecords[displayName]}
+                        onOpenChart={openChartFor(displayName)}
                         savedM={!!savedIndicators[`${displayName}__${week.yw}__M`]}
                         savedZ={!!savedIndicators[`${displayName}__${week.yw}__Z`]}
                         completed={completedExercises.has(eKey(displayName, week.yw, day.dag_nummer))}
@@ -2257,40 +2355,8 @@ export default function FitnessSchema() {
           const allCore = uniq(schema.weeks.flatMap(w => w.days.filter(d => d.type === "training").flatMap(d => d.core.map(e => e.name))));
           const allExercises = [...dayExercises, ...allBarbell, ...allSpiergroep, ...allKettlebell, ...allCore];
           const selEx = progressieExercise ?? allExercises[0];
-          // A week whose entry is a deload row is dropped entirely (no
-          // x-tick, no null point), so neither line breaks at a deload week.
-          // History crosses years: every schema week of every year, in
-          // (jaar, week) order (schema.weeks is sorted by yw). Labels carry
-          // the year ("W52 '26", "W1 '27") only when the weeks with data
-          // span more than one year.
-          const chartWeeks = schema.weeks.filter(w => isReferenceWeight(weights[wKey(selEx, w.yw)]));
-          const loggedYears = new Set(chartWeeks.filter(w => weights[wKey(selEx, w.yw)]).map(w => w.jaar));
-          const chartLabel = (w) => loggedYears.size > 1 ? `W${w.week} '${String(w.jaar).slice(-2)}` : `W${w.week}`;
-          const chartData = chartWeeks.map(w => {
-            const entry = weights[wKey(selEx, w.yw)];
-            const mVal = entry?.M;
-            const mWeight = mVal !== "" && mVal != null ? Number(mVal) : null;
-            const mReps = usableReps(entry?.repsM);
-            return {
-              week: chartLabel(w),
-              M: mWeight,
-              repsM: mReps,
-              M1RM: mWeight != null && mReps != null ? estimatedOneRepMax(mWeight, mReps) : null,
-            };
-          });
-          const mVals = chartData.map(d => d.M).filter(v => v != null);
-          const mMax = mVals.length ? Math.max(...mVals) : null;
-          const mGain = mVals.length >= 2 ? mVals[mVals.length - 1] - mVals[0] : null;
-          // Whether this exercise has ANY usable 1RM point at all — decides
-          // whether the M1RM line (and its legend entry) renders below.
-          // Without this, a kettlebell exercise (weight logged, reps never)
-          // would still reserve a legend slot for a line that draws nothing.
-          const hasM1RM = chartData.some(d => d.M1RM != null);
+          const { chartData, mMax, mGain, hasM1RM, m1rmMax, currentLabel } = progressieData(selEx, schema.weeks, weights, week);
           if (theme) {
-            // Display-only: the highest estimated 1RM among the chart's own
-            // points (decision PR 2). chartData itself is unchanged.
-            const m1rmMax = hasM1RM ? Math.max(...chartData.map(d => d.M1RM).filter(v => v != null)) : null;
-            const currentLabel = chartLabel(week);
             return (
               <SnelProgressie
                 theme={theme}
@@ -2304,7 +2370,7 @@ export default function FitnessSchema() {
                 mGain={mGain}
                 m1rmMax={m1rmMax}
                 hasM1RM={hasM1RM}
-                currentLabel={chartData.some(d => d.week === currentLabel) ? currentLabel : null}
+                currentLabel={currentLabel}
               />
             );
           }
@@ -2367,7 +2433,8 @@ export default function FitnessSchema() {
         })()}
       </div>
 
-      {timerLocked && <div style={{ position: "fixed", inset: 0, zIndex: 49 }} />}
+      {/* New look: the locked timer card brings its own backdrop (below). */}
+      {timerLocked && !theme && <div style={{ position: "fixed", inset: 0, zIndex: 49 }} />}
 
       {activeTimer && activeSection && (() => {
         const progress = activeSection.seconds > 0 ? timeLeft / activeSection.seconds : 0;
@@ -2376,8 +2443,35 @@ export default function FitnessSchema() {
         // the same thing in both looks.
         const onUnlock = () => setTimerLocked(false);
         const onPausePlay = () => { if (running) { pause(); } else { start(timeLeft, activeSection?.label ?? ""); } };
-        const onRestart = () => { restart(activeSection.seconds, activeSection.label); setTimerLocked(true); };
+        const onRestart = () => {
+          restart(activeSection.seconds, activeSection.label);
+          setTimerLocked(true);
+          // New look: re-pick the card's exercise(s) for the timer's own
+          // week and day (what was logged meanwhile counts); colour stays.
+          const c = activeSection.card;
+          if (c) setActiveSection({ ...activeSection, card: { ...c, rows: timerRowsFor(activeSection.key, c.yw, c.dayIdx) } });
+        };
         const onStop = () => { setActiveTimer(null); setActiveSection(null); setTimerLocked(false); NativeTimer.stop().catch(console.error); };
+        // New look, input locked: the timer as a card in the middle over the
+        // shared backdrop (tapping it does nothing). Unlocking hands over to
+        // the bottom bar below, unchanged.
+        if (theme && timerLocked) return (
+          <>
+            <SnelBackdrop zIndex={49} onClick={() => {}} />
+            <SnelTimerCard
+              theme={theme}
+              look={activeSection.snel}
+              label={activeSection.label}
+              rows={activeSection.card?.rows ?? []}
+              timeLeft={timeLeft}
+              progress={progress}
+              isDone={isDone}
+              onUnlock={onUnlock}
+              onRestart={onRestart}
+              onStop={onStop}
+            />
+          </>
+        );
         if (theme) return (
           <SnelTimerBar
             theme={theme}
@@ -2557,7 +2651,92 @@ export default function FitnessSchema() {
         />
       )}
 
+      {/* New look: progression sheet opened from a log panel's chart
+          button. Same data as the Progressie card (progressieData). */}
+      {theme && chartSheetEx && (
+        <SnelChartSheet
+          theme={theme}
+          name={chartSheetEx}
+          data={progressieData(chartSheetEx, schema.weeks, weights, week)}
+          onClose={() => setChartSheetEx(null)}
+        />
+      )}
+
       {toast && <Toast text={toast} />}
+    </div>
+  );
+}
+
+// "Snel" progression sheet (mockup "Grafiek geopend", 13 Dec 2026), opened
+// from the chart button in the inline log panel. Shows the Progressie card's
+// own body (stats, chart, legend) for one exercise. Closes via ✕, a tap on
+// the backdrop, or a swipe down on the handle. The open/close effect is
+// DaySummarySheet's (scroll lock, Escape, history entry for the back
+// gesture). Touches stop here so the page's pull-to-refresh never starts
+// from inside the sheet.
+function SnelChartSheet({ theme, name, data, onClose }) {
+  useEffect(() => {
+    document.body.style.overflow = "hidden";
+    window.history.pushState({ chartSheet: true }, "");
+    const closedViaPopstate = { current: false };
+    const handlePopState = () => { closedViaPopstate.current = true; onClose(); };
+    const handleKeyDown = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("popstate", handlePopState);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = "";
+      window.removeEventListener("popstate", handlePopState);
+      window.removeEventListener("keydown", handleKeyDown);
+      if (!closedViaPopstate.current) window.history.back();
+    };
+    // Mount/unmount only — same reasoning as ScorePromptModal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Swipe down on the handle: the sheet follows the finger; past 80 px it
+  // closes, otherwise it snaps back.
+  const [dragY, setDragY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const dragStart = useRef(null);
+  const stop = (e) => e.stopPropagation();
+  const handleTouch = {
+    onTouchStart: (e) => { dragStart.current = e.touches[0].clientY; setDragging(true); },
+    onTouchMove: (e) => { if (dragStart.current != null) setDragY(Math.max(0, e.touches[0].clientY - dragStart.current)); },
+    onTouchEnd: () => {
+      if (dragStart.current == null) return;
+      dragStart.current = null;
+      setDragging(false);
+      if (dragY > 80) onClose(); else setDragY(0);
+    },
+  };
+
+  return (
+    <div onTouchStart={stop} onTouchMove={stop} onTouchEnd={stop}>
+      <SnelBackdrop zIndex={100} onClick={onClose} />
+      <div
+        role="dialog"
+        aria-label={`Progressie ${name}`}
+        style={{ position: "fixed", bottom: 0, left: 0, right: 0, maxWidth: 600, margin: "0 auto", background: theme.card, borderTop: `1px solid ${theme.line}`, borderRadius: "20px 20px 0 0", padding: "10px 16px calc(28px + env(safe-area-inset-bottom))", zIndex: 101, maxHeight: "85vh", overflowY: "auto", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 12, color: theme.text, fontFamily: theme.fontBody, transform: dragY ? `translateY(${dragY}px)` : undefined, transition: dragging ? "none" : "transform 0.2s ease-out" }}
+      >
+        <div {...handleTouch} style={{ display: "flex", justifyContent: "center", margin: "-10px -16px 0", padding: "10px 0 8px", touchAction: "none", flex: "none" }}>
+          <div aria-hidden="true" style={{ width: 40, height: 4, borderRadius: 2, background: theme.phaseFuture }} />
+        </div>
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, padding: "0 4px" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+            <span style={{ fontFamily: theme.fontHead, fontWeight: 600, fontSize: 12, letterSpacing: 2, color: theme.accent }}>PROGRESSIE</span>
+            <div style={{ fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 28, lineHeight: 1, textTransform: "uppercase", overflowWrap: "anywhere" }}>{name}</div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Sluiten"
+            style={{ width: 44, height: 44, flex: "none", border: "none", borderRadius: 22, background: theme.line, padding: 0, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", WebkitAppearance: "none", appearance: "none" }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={theme.text2} strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <SnelProgressieBody theme={theme} {...data} />
+      </div>
     </div>
   );
 }
@@ -2641,6 +2820,84 @@ function SnelTimerBar({ theme, look, label, timeLeft, progress, isDone, running,
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+// "Snel" timer card (mockup "Timer in het midden", 13 Dec 2026): the timer
+// while the input is locked, centred over the shared backdrop instead of the
+// bottom bar. Same handlers as the bar; the timer itself is unchanged.
+// Locked: only the unlock button. Done while still locked: success ring +
+// bell + "KLAAR", restart and stop (restart locks again, stop closes).
+// `rows` = [{ num, name, value }] picked at start/restart for the timer's
+// own week and day (src/snel/timerExercises.js); [] → section name only.
+// `look` = { color, icon } captured at start (null → accent, no icon).
+function SnelTimerCard({ theme, look, label, rows, timeLeft, progress, isDone, onUnlock, onRestart, onStop }) {
+  const blockColour = look?.color || theme.accent;
+  const c = isDone ? theme.success : blockColour;
+  const size = 150;
+  const stroke = 9;
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const button = (kind, ariaLabel, onClick, filled) => (
+    <button
+      type="button"
+      aria-label={ariaLabel}
+      onClick={onClick}
+      style={{ width: 56, height: 52, flex: "none", padding: 0, border: "none", borderRadius: 14, background: filled ? c : theme.line, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", WebkitAppearance: "none", appearance: "none" }}
+    >
+      <SnelIcon kind={kind} color={filled ? theme.bg : theme.text} size={24} strokeWidth={2.2} />
+    </button>
+  );
+  return (
+    <div
+      role="region"
+      aria-label="Rusttimer"
+      style={{ position: "fixed", left: 24, right: 24, top: "50%", transform: "translateY(-50%)", maxWidth: 420, margin: "0 auto", boxSizing: "border-box", padding: "20px 18px 18px", borderRadius: 24, background: theme.bg, border: `1px solid ${barBorder(c)}`, boxShadow: "0 16px 48px rgba(0,0,0,.55)", display: "flex", flexDirection: "column", alignItems: "center", gap: 14, zIndex: 50, color: theme.text, fontFamily: theme.fontBody }}
+    >
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2, maxWidth: "100%" }}>
+        <span style={{ fontFamily: theme.fontHead, fontWeight: 600, fontSize: 13, letterSpacing: 2, color: c }}>
+          {isDone ? "KLAAR" : "RUST"}
+        </span>
+        <span style={{ display: "flex", alignItems: "center", gap: 8, maxWidth: "100%", minWidth: 0, fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 22, textTransform: isDone ? "none" : "uppercase", whiteSpace: "nowrap" }}>
+          {!isDone && look?.icon && <SnelIcon kind={look.icon} color={blockColour} size={20} />}
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{isDone ? "Rust voorbij, ga!" : label}</span>
+        </span>
+      </div>
+      <div style={{ position: "relative", width: size, height: size, flex: "none" }}>
+        <svg aria-hidden="true" width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ display: "block" }}>
+          <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={theme.phaseFuture} strokeWidth={stroke} />
+          <circle
+            cx={size / 2} cy={size / 2} r={r} fill="none" stroke={c} strokeWidth={stroke} strokeLinecap="round"
+            strokeDasharray={circ}
+            strokeDashoffset={isDone ? 0 : circ * (1 - progress)}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+            style={{ transition: "stroke-dashoffset 0.9s linear" }}
+          />
+        </svg>
+        <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 46 }}>
+          {isDone ? <SnelIcon kind="bell" color={c} size={52} /> : formatTime(timeLeft)}
+        </span>
+      </div>
+      <div style={{ display: "flex", gap: 10 }}>
+        {isDone ? (
+          <>{button("restart", "Opnieuw", onRestart, false)}{button("stop", "Stop", onStop, false)}</>
+        ) : button("lock", "Invoer vrijgeven", onUnlock, true)}
+      </div>
+      {rows.length > 0 && (
+        <div style={{ alignSelf: "stretch", borderTop: `1px solid ${theme.line}`, paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <span style={{ fontFamily: theme.fontHead, fontWeight: 600, fontSize: 11, letterSpacing: 1.5, color: theme.muted }}>LAATSTE KEER</span>
+          {rows.map(row => (
+            <div key={`${row.num}-${row.name}`} style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+              <span aria-hidden="true" style={{ width: 22, height: 22, flex: "none", borderRadius: 7, background: blockColour, color: theme.bg, transform: "skewX(-8deg)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 14, lineHeight: 1 }}>{row.num}</span>
+              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: theme.fontBody, fontWeight: 600, fontStyle: "italic", fontSize: 15, color: theme.text }}>{row.name}</span>
+              {row.value && (
+                <span style={{ flex: "none", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 17, color: theme.text, whiteSpace: "nowrap" }}>{row.value}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -2895,7 +3152,7 @@ function SnelExName({ theme, name, color, optional, swapped, type, note, origina
   );
 }
 
-function ExRow({ num, name, sets, note, accent, light, optional, expanded, onToggle, weightM, weightZ, onWeightChange, repsM, repsZ, onRepsChange, prevWeightM, prevWeightZ, prevRepsM, prevRepsZ, prevWeekLabel, pr, savedM, savedZ, completed, onLongPress, swapped, originalName, hiitInterval, readOnly, theme, color, mobility }) {
+function ExRow({ num, name, sets, note, accent, light, optional, expanded, onToggle, weightM, weightZ, onWeightChange, repsM, repsZ, onRepsChange, prevWeightM, prevWeightZ, prevRepsM, prevRepsZ, prevWeekLabel, pr, savedM, savedZ, completed, onLongPress, swapped, originalName, hiitInterval, readOnly, theme, color, mobility, onOpenChart }) {
   const isClickable = !!onToggle;
   const hasPrev = (prevWeightM !== "" && prevWeightM != null) || (prevWeightZ !== "" && prevWeightZ != null);
   const repsNumM = repsM === "" || repsM == null ? null : Number(repsM);
@@ -2912,9 +3169,11 @@ function ExRow({ num, name, sets, note, accent, light, optional, expanded, onTog
       readOnly={readOnly}
       hasPrev={hasPrev}
       prevLabel={prevWeekLabel || "Vorige week"}
-      prevText={prevWeightM !== "" && prevWeightM != null ? `${prevWeightM}kg${prevRepsM !== "" && prevRepsM != null ? ` × ${prevRepsM}` : ''}` : "—"}
+      prevText={formatPrevText({ M: prevWeightM, repsM: prevRepsM }) ?? "—"}
       pr={pr}
       currentWeight={weightM}
+      onOpenChart={onOpenChart}
+      chartLabel={name}
     />
   ) : expanded && (
         <div
@@ -3069,7 +3328,7 @@ function HintBadges({ text, onDark, textColor }) {
   );
 }
 
-function SupersetBlock({ title, exercises, accentColor, lightColor, expandedExercise, onToggle, yw, dayId, weights, savedIndicators, completedExercises, onWeightChange, onRepsChange, getEffectiveReps, toggleCompletion, personalRecords, readOnly, theme }) {
+function SupersetBlock({ title, exercises, accentColor, lightColor, expandedExercise, onToggle, yw, dayId, weights, savedIndicators, completedExercises, onWeightChange, onRepsChange, getEffectiveReps, toggleCompletion, personalRecords, readOnly, theme, openChartFor }) {
   return (
     <div style={theme ? { display: "flex", flexDirection: "column", gap: 6 } : { marginBottom: 8 }}>
       {theme ? (
@@ -3140,9 +3399,11 @@ function SupersetBlock({ title, exercises, accentColor, lightColor, expandedExer
                     readOnly={readOnly}
                     hasPrev={hasPrev}
                     prevLabel={prevResult?.label}
-                    prevText={prevW.M !== "" && prevW.M != null ? `${prevW.M}kg${prevW.repsM !== "" && prevW.repsM != null ? ` × ${prevW.repsM}` : ''}` : "—"}
+                    prevText={formatPrevText(prevW) ?? "—"}
                     pr={personalRecords[ex.name]}
                     currentWeight={w.M}
+                    onOpenChart={openChartFor?.(ex.name)}
+                    chartLabel={ex.name}
                   />
                 );
                 return (
