@@ -11,6 +11,8 @@ import SnelScorePopup from "./src/snel/ScorePopup.jsx";
 import SnelDayBanner from "./src/snel/DayBanner.jsx";
 import SnelBackdrop from "./src/snel/Backdrop.jsx";
 import { supersetGroups, timerExercises } from "./src/snel/timerExercises.js";
+import { timerChartPoints } from "./src/snel/timerChart.js";
+import { SnelTimerChart } from "./src/snel/TimerChart.jsx";
 import { dayArtFor } from "./src/snel/dayArt.js";
 import { TRAINING_SCORE_DESCRIPTIONS, ENERGY_SCORE_DESCRIPTIONS } from "./src/scoreDescriptions.js";
 
@@ -468,6 +470,7 @@ function progressieData(selEx, weeks, weights, currentWeek) {
     const mReps = usableReps(entry?.repsM);
     return {
       week: chartLabel(w),
+      yw: w.yw,
       M: mWeight,
       repsM: mReps,
       M1RM: mWeight != null && mReps != null ? estimatedOneRepMax(mWeight, mReps) : null,
@@ -1513,13 +1516,15 @@ export default function FitnessSchema() {
   // New look: the exercise row(s) the timer card shows, for the week and day
   // the timer was started on (captured in activeSection, so switching day
   // never changes a running timer). Rule in src/snel/timerExercises.js:
-  // done = checked off OR a weight logged that week.
+  // done = checked off OR a weight logged that week. Each row also gets its
+  // mini chart's points (`chart`, or null) for that week's block, looked up
+  // by the shown name (after a KB swap); range rule in src/snel/timerChart.js.
   const timerRowsFor = (key, yw, dayIdx) => {
     const w = schema.weeks.find(x => x.yw === yw);
     const d = w?.days[dayIdx];
     if (!d) return [];
     const swappable = key === "kettlebell" || key === "core";
-    return timerExercises(key, d, {
+    const rows = timerExercises(key, d, {
       superset: usesSupersetLayout(w),
       displayName: swappable ? (ex) => swaps[sKey(ex.name, yw, d.dag_nummer)] || ex.name : undefined,
       isDone: (name) => {
@@ -1528,6 +1533,13 @@ export default function FitnessSchema() {
       },
       valueOf: (name) => formatPrevText(findPrevWeight(name, yw, weights)),
     });
+    // No weights in these sections.
+    if (key === "core" || key === "mobility") return rows;
+    const range = { yw, blockStart: ywOf(w.jaar, w.startWeek), blockEnd: ywOf(w.jaar, w.eindWeek) };
+    return rows.map(row => ({
+      ...row,
+      chart: timerChartPoints(progressieData(row.name, schema.weeks, weights, w).chartData, range),
+    }));
   };
 
   const handleTimerClick = (key, label, icon, seconds, accent) => {
@@ -2829,14 +2841,18 @@ function SnelTimerBar({ theme, look, label, timeLeft, progress, isDone, running,
 // bottom bar. Same handlers as the bar; the timer itself is unchanged.
 // Locked: only the unlock button. Done while still locked: success ring +
 // bell + "KLAAR", restart and stop (restart locks again, stop closes).
-// `rows` = [{ num, name, value }] picked at start/restart for the timer's
-// own week and day (src/snel/timerExercises.js); [] → section name only.
+// `rows` = [{ num, name, value, chart }] picked at start/restart for the
+// timer's own week and day (src/snel/timerExercises.js); [] → section name
+// only. `chart` = the mini progression chart's points, null/absent → none.
 // `look` = { color, icon } captured at start (null → accent, no icon).
 function SnelTimerCard({ theme, look, label, rows, timeLeft, progress, isDone, onUnlock, onRestart, onStop }) {
   const blockColour = look?.color || theme.accent;
   const c = isDone ? theme.success : blockColour;
-  const size = 150;
-  const stroke = 9;
+  // With at least one mini chart the ring shrinks to make room.
+  const hasChart = rows.some(row => row.chart);
+  const has1rm = rows.some(row => row.chart?.some(p => p.M1RM != null));
+  const size = hasChart ? 120 : 150;
+  const stroke = hasChart ? 8 : 9;
   const r = (size - stroke) / 2;
   const circ = 2 * Math.PI * r;
   const button = (kind, ariaLabel, onClick, filled) => (
@@ -2875,8 +2891,8 @@ function SnelTimerCard({ theme, look, label, rows, timeLeft, progress, isDone, o
             style={{ transition: "stroke-dashoffset 0.9s linear" }}
           />
         </svg>
-        <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 46 }}>
-          {isDone ? <SnelIcon kind="bell" color={c} size={52} /> : formatTime(timeLeft)}
+        <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: hasChart ? 38 : 46 }}>
+          {isDone ? <SnelIcon kind="bell" color={c} size={hasChart ? 42 : 52} /> : formatTime(timeLeft)}
         </span>
       </div>
       <div style={{ display: "flex", gap: 10 }}>
@@ -2885,15 +2901,26 @@ function SnelTimerCard({ theme, look, label, rows, timeLeft, progress, isDone, o
         ) : button("lock", "Invoer vrijgeven", onUnlock, true)}
       </div>
       {rows.length > 0 && (
-        <div style={{ alignSelf: "stretch", borderTop: `1px solid ${theme.line}`, paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-          <span style={{ fontFamily: theme.fontHead, fontWeight: 600, fontSize: 11, letterSpacing: 1.5, color: theme.muted }}>LAATSTE KEER</span>
+        <div style={{ alignSelf: "stretch", borderTop: `1px solid ${theme.line}`, paddingTop: 12, display: "flex", flexDirection: "column", gap: hasChart ? 12 : 8 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <span style={{ fontFamily: theme.fontHead, fontWeight: 600, fontSize: 11, letterSpacing: 1.5, color: theme.muted }}>LAATSTE KEER</span>
+            {hasChart && (
+              <span style={{ display: "flex", gap: 12, fontSize: 12, lineHeight: "13px", color: theme.text2 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 12, height: 3, borderRadius: 2, background: theme.accent }} />gewicht</span>
+                {has1rm && <span style={{ display: "flex", alignItems: "center", gap: 5 }}><span style={{ width: 12, height: 3, borderRadius: 2, background: theme.oneRm }} />1RM</span>}
+              </span>
+            )}
+          </div>
           {rows.map(row => (
-            <div key={`${row.num}-${row.name}`} style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-              <span aria-hidden="true" style={{ width: 22, height: 22, flex: "none", borderRadius: 7, background: blockColour, color: theme.bg, transform: "skewX(-8deg)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 14, lineHeight: 1 }}>{row.num}</span>
-              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: theme.fontBody, fontWeight: 600, fontStyle: "italic", fontSize: 15, color: theme.text }}>{row.name}</span>
-              {row.value && (
-                <span style={{ flex: "none", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 17, color: theme.text, whiteSpace: "nowrap" }}>{row.value}</span>
-              )}
+            <div key={`${row.num}-${row.name}`} style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                <span aria-hidden="true" style={{ width: 22, height: 22, flex: "none", borderRadius: 7, background: blockColour, color: theme.bg, transform: "skewX(-8deg)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 14, lineHeight: 1 }}>{row.num}</span>
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: theme.fontBody, fontWeight: 600, fontStyle: "italic", fontSize: 15, color: theme.text }}>{row.name}</span>
+                {row.value && (
+                  <span style={{ flex: "none", fontFamily: theme.fontHead, fontWeight: 700, fontStyle: "italic", fontSize: 17, color: theme.text, whiteSpace: "nowrap" }}>{row.value}</span>
+                )}
+              </div>
+              {row.chart && <SnelTimerChart theme={theme} name={row.name} points={row.chart} />}
             </div>
           ))}
         </div>

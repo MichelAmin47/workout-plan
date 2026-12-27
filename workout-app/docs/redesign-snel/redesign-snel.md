@@ -583,3 +583,47 @@ Chosen in the build, to review:
   running underneath.
 - With a timer started while the flag was off and then switched on, the card
   has no exercise rows (same rule as the colour: captured at start).
+
+## Decisions in the timer-chart PR (not covered by the spec above)
+
+A mini progression chart under each row of the timer card (27 Dec 2026), from
+Michel's brief and the mockup "Timer + grafiek 2: alleen dit blok". Builds on
+the timer-card PR. With `"uit"` the app stays identical to main.
+
+Agreed with Michel before the build:
+
+- **Every exercise its own chart**, all visible at once, in RUST and KLAAR.
+  Display only: no taps, no tooltip, no animation. The full history stays in
+  the chart sheet (chart button in the log panel).
+- **Range** (`src/snel/timerChart.js`, `timerChartPoints`): the block of the
+  timer's own week. Fewer than 2 points there: the last 8 logged weeks up to
+  and including the timer's week, across blocks and years. Still fewer than
+  2: no chart. Decided per exercise, so a superset can mix the two; the week
+  labels show the range, there is no extra label.
+- **Data:** `progressieData()` (deload weeks already out). A weight of 0 is a
+  point, there and here. Core and mobility never have a chart; KB has no reps,
+  so weight only. After a KB swap the chart is the shown exercise's.
+- **`yw` only filters and sorts.** Distances on the x axis are real calendar
+  weeks (`isoWeekSerial`): 2026-W53 → 2027-W1 is 1 week.
+- **Captured with the rows** at start and restart (`activeSection.card`), so
+  switching day or week never changes a running timer's charts.
+- **Ring 120, stroke 8, time 38** as soon as one chart shows, also in KLAAR;
+  without charts the card is unchanged (ring 150).
+
+Chosen in the build, to review:
+
+- Own SVG (`src/snel/TimerChart.jsx`, `memo`), not recharts: fixed height from
+  the first frame and custom edge labels. Same monotone curve as the existing
+  chart. The countdown never re-renders it.
+- Week labels carry no year ("W38 … W1").
+- Weight labels use a dot ("28.5"), like the "Laatste keer" text above them.
+- The block range runs to the block's end week, also when the timer was
+  started in an earlier week; only the fallback stops at the timer's week.
+- When the last week has no reps, the 1RM label sits at the last 1RM dot.
+- Weight 0 with reps gives 1RM 0: the 1RM dot covers the weight dot, as on the
+  Progressie card; both labels show.
+- The side margins grow with the labels (115.7 needs more than the mockup's
+  26 px). The bell in the 120 ring is 42 px (52 in the 150 ring).
+- Largest superset in the data: 2 exercises. The card with two charts is
+  568 px high and fits 390 × 844, 375 × 667 and 360 × 640 at full chart
+  height, so no rule for smaller charts was added.
